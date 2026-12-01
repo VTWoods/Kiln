@@ -1,6 +1,7 @@
 import { apiFetch } from "../offline/fetch";
 import {
   getCachedMealPlanWeek,
+  getCachedRecipe,
   isOfflineError,
   saveCachedMealPlanWeek,
 } from "../offline/store";
@@ -9,6 +10,7 @@ import {
   getMondayOfWeek,
   parseDateISO,
   type MealPlanEntry,
+  type MealPlanIngredientItem,
   type MealPlanIngredientsResponse,
   type MealPlanWeek,
 } from "../types/mealPlan";
@@ -143,6 +145,72 @@ export async function getMealPlanIngredients(
   dates: string[],
 ): Promise<MealPlanIngredientsResponse> {
   const qs = `?dates=${encodeURIComponent(dates.join(","))}`;
-  const res = await apiFetch(`/api/meal-plan/ingredients${qs}`);
-  return parseJsonOrThrow<MealPlanIngredientsResponse>(res);
+  try {
+    const res = await apiFetch(`/api/meal-plan/ingredients${qs}`);
+    return await parseJsonOrThrow<MealPlanIngredientsResponse>(res);
+  } catch (err) {
+    if (!isOfflineError(err)) throw err;
+
+    const targetSet = new Set(dates);
+    const weekStarts = [
+      ...new Set(
+        dates.map((d) => formatDateISO(getMondayOfWeek(parseDateISO(d)))),
+      ),
+    ];
+    const cachedWeeks = await Promise.all(
+      weekStarts.map((ws) => getCachedMealPlanWeek(ws)),
+    );
+    const entries: MealPlanEntry[] = [];
+    for (const week of cachedWeeks) {
+      if (!week) continue;
+      for (const entry of week.entries) {
+        if (targetSet.has(entry.date)) {
+          entries.push(entry);
+        }
+      }
+    }
+    entries.sort(
+      (a, b) =>
+        a.date.localeCompare(b.date) ||
+        a.sort_order - b.sort_order ||
+        a.id - b.id,
+    );
+
+    const uniqueRecipeIds = [...new Set(entries.map((e) => e.recipe_id))];
+    const recipesById = new Map<number, Awaited<ReturnType<typeof getCachedRecipe>>>();
+    await Promise.all(
+      uniqueRecipeIds.map(async (rid) => {
+        recipesById.set(rid, await getCachedRecipe(rid));
+      }),
+    );
+
+    const ingredients: MealPlanIngredientItem[] = [];
+    for (const entry of entries) {
+      const recipe = recipesById.get(entry.recipe_id);
+      const recipeIngredients = [...(recipe?.ingredients ?? [])].sort(
+        (a, b) => a.sort_order - b.sort_order || a.id - b.id,
+      );
+      for (const ing of recipeIngredients) {
+        ingredients.push({
+          key: `${entry.id}-${ing.id}`,
+          entry_id: entry.id,
+          date: entry.date,
+          recipe_id: entry.recipe_id,
+          recipe_title: recipe?.title || entry.recipe.title,
+          ingredient_id: ing.id,
+          name: ing.name,
+          quantity: ing.quantity,
+          unit: ing.unit,
+          preparation: ing.preparation,
+          is_pantry_staple: Boolean(ing.is_pantry_staple),
+        });
+      }
+    }
+
+    return {
+      dates: [...targetSet].sort(),
+      entries,
+      ingredients,
+    };
+  }
 }

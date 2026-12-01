@@ -255,16 +255,51 @@ export default function ShoppingListsPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Reload active list automatically after offline outbox changes sync back to server
+  // Reload lists & active list automatically after offline outbox changes sync back to server
   useEffect(() => {
-    const onSynced = () => {
-      if (activeList?.id) {
-        void loadActiveList(activeList.id);
-      }
+    const onSynced = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{ listIdMap?: Record<number, number> }>
+      ).detail;
+      const currentId = activeList?.id;
+      const currentName = activeList?.name;
+      const mappedId =
+        currentId !== undefined ? detail?.listIdMap?.[currentId] : undefined;
+
+      void listShoppingLists()
+        .then((refreshed) => {
+          setLists(refreshed);
+          if (refreshed.length === 0) {
+            setActiveList(null);
+            setSearchParams({}, { replace: true });
+            return;
+          }
+          const nextId =
+            (mappedId !== undefined &&
+            refreshed.some((l) => l.id === mappedId)
+              ? mappedId
+              : undefined) ??
+            (currentId !== undefined &&
+            refreshed.some((l) => l.id === currentId)
+              ? currentId
+              : undefined) ??
+            (currentId !== undefined && currentId < 0 && currentName
+              ? refreshed.find((l) => l.name === currentName)?.id
+              : undefined) ??
+            refreshed[0].id;
+
+          if (nextId !== currentId) {
+            setSearchParams({ list: String(nextId) }, { replace: true });
+          }
+          void loadActiveList(nextId);
+        })
+        .catch(() => {
+          // Ignore transient refresh failures
+        });
     };
     window.addEventListener("kiln:synced", onSynced);
     return () => window.removeEventListener("kiln:synced", onSynced);
-  }, [activeList?.id, loadActiveList]);
+  }, [activeList?.id, activeList?.name, loadActiveList, setSearchParams]);
 
   // Prompt to delete the list once all items are checked and pending check animations finish
   useEffect(() => {

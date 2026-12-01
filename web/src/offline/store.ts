@@ -11,6 +11,13 @@ import type {
 export type OutboxOp =
   | {
       seq?: number;
+      kind: "create_list";
+      listId: number;
+      name: string;
+      createdAt: string;
+    }
+  | {
+      seq?: number;
       kind: "patch_item";
       listId: number;
       itemId: number;
@@ -306,6 +313,39 @@ export async function deleteCachedShoppingList(id: number): Promise<void> {
   }
 }
 
+export async function migrateCachedShoppingListId(
+  oldListId: number,
+  serverList: ShoppingList,
+  preserveLocalItems: boolean,
+): Promise<void> {
+  try {
+    await withDb(async (db) => {
+      const tx = db.transaction("shoppingLists", "readwrite");
+      const existing = await tx.store.get(oldListId);
+      await tx.store.delete(oldListId);
+      if (preserveLocalItems && existing) {
+        const migratedItems = existing.items?.map((it) => ({
+          ...it,
+          shopping_list_id: serverList.id,
+        }));
+        await tx.store.put({
+          ...existing,
+          id: serverList.id,
+          name: serverList.name,
+          created_at: serverList.created_at,
+          updated_at: serverList.updated_at,
+          ...(migratedItems ? { items: migratedItems } : {}),
+        });
+      } else {
+        await tx.store.put(serverList);
+      }
+      await tx.done;
+    });
+  } catch {
+    // Ignore
+  }
+}
+
 // --- Pantry Staples ---
 
 export async function getCachedPantryStaples(): Promise<PantryStaple[]> {
@@ -379,6 +419,55 @@ export async function deleteOutboxOpsForList(listId: number): Promise<void> {
     for (const op of all) {
       if (op.listId === listId && op.seq !== undefined) {
         await tx.store.delete(op.seq);
+      }
+    }
+    await tx.done;
+  });
+}
+
+export async function remapOutboxListIdAndDeleteOp(
+  oldListId: number,
+  newListId: number,
+  completedSeq: number,
+): Promise<boolean> {
+  return withDb(async (db) => {
+    const tx = db.transaction("outbox", "readwrite");
+    await tx.store.delete(completedSeq);
+    const all = await tx.store.getAll();
+    let hasRemainingForList = false;
+    for (const op of all) {
+      if (op.listId === oldListId) {
+        await tx.store.put({ ...op, listId: newListId });
+        hasRemainingForList = true;
+      } else if (op.listId === newListId) {
+        hasRemainingForList = true;
+      }
+    }
+    await tx.done;
+    return hasRemainingForList;
+  });
+}
+
+export async function remapOutboxItemIdsAndDeleteOp(
+  listId: number,
+  itemIdMap: Map<number, number>,
+  completedSeq: number,
+): Promise<void> {
+  await withDb(async (db) => {
+    const tx = db.transaction("outbox", "readwrite");
+    await tx.store.delete(completedSeq);
+    if (itemIdMap.size > 0) {
+      const all = await tx.store.getAll();
+      for (const op of all) {
+        if (
+          op.listId === listId &&
+          (op.kind === "patch_item" || op.kind === "delete_item")
+        ) {
+          const mapped = itemIdMap.get(op.itemId);
+          if (mapped !== undefined) {
+            await tx.store.put({ ...op, itemId: mapped });
+          }
+        }
       }
     }
     await tx.done;

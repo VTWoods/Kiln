@@ -11,10 +11,14 @@ import {
   countOutboxOps,
   deleteCachedShoppingList,
   deleteOutboxOp,
+  deleteOutboxOpsForList,
   getLastSyncedAt,
   isOfflineError,
   listOutboxOps,
+  migrateCachedShoppingListId,
   OfflineNetworkError,
+  remapOutboxItemIdsAndDeleteOp,
+  remapOutboxListIdAndDeleteOp,
   saveCachedMealPlanWeek,
   saveCachedPantryStaples,
   saveCachedRecipe,
@@ -122,9 +126,13 @@ export function flushOutbox(): Promise<boolean> {
   if (activeFlush) return activeFlush;
 
   activeFlush = (async () => {
+    const tempListIdMap = new Map<number, number>();
     const tempIdMap = new Map<number, number>();
     let flushedAny = false;
     let startedSync = false;
+
+    const resolveListId = (listId: number): number | undefined =>
+      listId < 0 ? tempListIdMap.get(listId) : listId;
 
     try {
       while (true) {
@@ -145,9 +153,44 @@ export function flushOutbox(): Promise<boolean> {
         for (const op of ops) {
           if (op.seq === undefined) continue;
 
-          if (op.kind === "add_items") {
+          if (op.kind === "create_list") {
+            const res = await syncFetch("/api/shopping-lists", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ name: op.name }),
+            });
+            if (res.status >= 500) {
+              throw new OfflineNetworkError(
+                `Server returned HTTP ${res.status}`,
+              );
+            }
+            if (res.ok) {
+              const created = (await res.json()) as ShoppingList;
+              tempListIdMap.set(op.listId, created.id);
+              const hasRemaining = await remapOutboxListIdAndDeleteOp(
+                op.listId,
+                created.id,
+                op.seq,
+              );
+              await migrateCachedShoppingListId(
+                op.listId,
+                created,
+                hasRemaining,
+              );
+            } else {
+              // Unrecoverable 4xx: drop this temp list and any dependent ops
+              await deleteOutboxOpsForList(op.listId);
+              await deleteCachedShoppingList(op.listId);
+            }
+            flushedAny = true;
+          } else if (op.kind === "add_items") {
+            const resolvedListId = resolveListId(op.listId);
+            if (!resolvedListId) {
+              await deleteOutboxOp(op.seq);
+              continue;
+            }
             const res = await syncFetch(
-              `/api/shopping-lists/${op.listId}/items`,
+              `/api/shopping-lists/${resolvedListId}/items`,
               {
                 method: "POST",
                 headers: { "Content-Type": "application/json" },
@@ -159,6 +202,7 @@ export function flushOutbox(): Promise<boolean> {
                 `Server returned HTTP ${res.status}`,
               );
             }
+            const opItemIdMap = new Map<number, number>();
             if (res.ok) {
               const updated = (await res.json()) as ShoppingList;
               await saveCachedShoppingList(updated);
@@ -171,21 +215,27 @@ export function flushOutbox(): Promise<boolean> {
                   .find((it) => it.name.trim().toLowerCase() === lower);
                 if (match) {
                   tempIdMap.set(temp.tempId, match.id);
+                  opItemIdMap.set(temp.tempId, match.id);
                 }
               }
             }
-            // Delete op on success or unrecoverable 4xx (e.g., list deleted on server)
-            await deleteOutboxOp(op.seq);
+            // Persist remapped item IDs & delete op on success or unrecoverable 4xx
+            await remapOutboxItemIdsAndDeleteOp(
+              resolvedListId,
+              opItemIdMap,
+              op.seq,
+            );
             flushedAny = true;
           } else if (op.kind === "patch_item") {
+            const resolvedListId = resolveListId(op.listId);
             const resolvedId =
               op.itemId < 0 ? tempIdMap.get(op.itemId) : op.itemId;
-            if (!resolvedId) {
+            if (!resolvedListId || !resolvedId) {
               await deleteOutboxOp(op.seq);
               continue;
             }
             const res = await syncFetch(
-              `/api/shopping-lists/${op.listId}/items/${resolvedId}`,
+              `/api/shopping-lists/${resolvedListId}/items/${resolvedId}`,
               {
                 method: "PATCH",
                 headers: { "Content-Type": "application/json" },
@@ -200,14 +250,15 @@ export function flushOutbox(): Promise<boolean> {
             await deleteOutboxOp(op.seq);
             flushedAny = true;
           } else if (op.kind === "delete_item") {
+            const resolvedListId = resolveListId(op.listId);
             const resolvedId =
               op.itemId < 0 ? tempIdMap.get(op.itemId) : op.itemId;
-            if (!resolvedId) {
+            if (!resolvedListId || !resolvedId) {
               await deleteOutboxOp(op.seq);
               continue;
             }
             const res = await syncFetch(
-              `/api/shopping-lists/${op.listId}/items/${resolvedId}`,
+              `/api/shopping-lists/${resolvedListId}/items/${resolvedId}`,
               { method: "DELETE" },
             );
             if (res.status >= 500) {
@@ -218,8 +269,13 @@ export function flushOutbox(): Promise<boolean> {
             await deleteOutboxOp(op.seq);
             flushedAny = true;
           } else if (op.kind === "clear_checked") {
+            const resolvedListId = resolveListId(op.listId);
+            if (!resolvedListId) {
+              await deleteOutboxOp(op.seq);
+              continue;
+            }
             const res = await syncFetch(
-              `/api/shopping-lists/${op.listId}/checked`,
+              `/api/shopping-lists/${resolvedListId}/checked`,
               {
                 method: "DELETE",
               },
@@ -236,15 +292,24 @@ export function flushOutbox(): Promise<boolean> {
             await deleteOutboxOp(op.seq);
             flushedAny = true;
           } else if (op.kind === "delete_list") {
-            const res = await syncFetch(`/api/shopping-lists/${op.listId}`, {
-              method: "DELETE",
-            });
+            const resolvedListId = resolveListId(op.listId);
+            if (!resolvedListId) {
+              await deleteCachedShoppingList(op.listId);
+              await deleteOutboxOp(op.seq);
+              continue;
+            }
+            const res = await syncFetch(
+              `/api/shopping-lists/${resolvedListId}`,
+              {
+                method: "DELETE",
+              },
+            );
             if (res.status >= 500) {
               throw new OfflineNetworkError(
                 `Server returned HTTP ${res.status}`,
               );
             }
-            await deleteCachedShoppingList(op.listId);
+            await deleteCachedShoppingList(resolvedListId);
             await deleteOutboxOp(op.seq);
             flushedAny = true;
           }
@@ -256,7 +321,13 @@ export function flushOutbox(): Promise<boolean> {
       }
       await refreshPendingCount();
       if (flushedAny && typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("kiln:synced"));
+        const listIdMap: Record<number, number> = {};
+        for (const [tempId, realId] of tempListIdMap.entries()) {
+          listIdMap[tempId] = realId;
+        }
+        window.dispatchEvent(
+          new CustomEvent("kiln:synced", { detail: { listIdMap } }),
+        );
       }
       return true;
     } catch (err: unknown) {

@@ -3,6 +3,7 @@ import {
   deleteCachedShoppingList,
   deleteOutboxOpsForList,
   enqueueOutboxOp,
+  getCachedRecipe,
   getCachedShoppingList,
   getCachedShoppingLists,
   isOfflineError,
@@ -22,6 +23,17 @@ import {
   type ShoppingList,
   type ShoppingListItem,
 } from "../types/shoppingList";
+
+let lastOfflineTempId = 0;
+
+function nextOfflineTempId(): number {
+  const candidate = -Date.now();
+  lastOfflineTempId =
+    lastOfflineTempId === 0
+      ? candidate
+      : Math.min(lastOfflineTempId - 1, candidate);
+  return lastOfflineTempId;
+}
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   const text = await res.text();
@@ -76,6 +88,13 @@ export async function listShoppingLists(): Promise<ShoppingList[]> {
 }
 
 export async function getShoppingList(id: number): Promise<ShoppingList> {
+  if (id < 0) {
+    const cached = await getCachedShoppingList(id);
+    if (cached) return cached;
+    throw new Error(
+      "This shopping list has not been synced for offline use yet.",
+    );
+  }
   try {
     if (!isOfflineCircuitOpen()) {
       const flushed = await flushOutbox();
@@ -112,26 +131,53 @@ export async function getShoppingList(id: number): Promise<ShoppingList> {
 }
 
 export async function createShoppingList(name: string): Promise<ShoppingList> {
+  const trimmed = name.trim();
+  if (!trimmed) {
+    throw new Error("Shopping list name is required.");
+  }
   try {
     const res = await apiFetch("/api/shopping-lists", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
+      body: JSON.stringify({ name: trimmed }),
     });
     const created = await parseJsonOrThrow<ShoppingList>(res);
     void saveCachedShoppingList(created);
     return created;
   } catch (err) {
-    if (isOfflineError(err)) {
-      throw new Error(
-        "Creating a new shopping list requires a connection to your Kiln server.",
-      );
-    }
-    throw err;
+    if (!isOfflineError(err)) throw err;
+
+    const nowIso = new Date().toISOString();
+    const tempId = nextOfflineTempId();
+    const created: ShoppingList = {
+      id: tempId,
+      name: trimmed,
+      item_count: 0,
+      checked_count: 0,
+      items: [],
+      aisles: [...GROCERY_AISLES],
+      created_at: nowIso,
+      updated_at: nowIso,
+    };
+    await saveCachedShoppingList(created);
+    await enqueueOutboxOp({
+      kind: "create_list",
+      listId: tempId,
+      name: trimmed,
+      createdAt: nowIso,
+    });
+    await refreshPendingCount();
+    return created;
   }
 }
 
 export async function deleteShoppingList(id: number): Promise<void> {
+  if (id < 0) {
+    await deleteCachedShoppingList(id);
+    await deleteOutboxOpsForList(id);
+    await refreshPendingCount();
+    return;
+  }
   try {
     const res = await apiFetch(`/api/shopping-lists/${id}`, {
       method: "DELETE",
@@ -154,10 +200,90 @@ export async function deleteShoppingList(id: number): Promise<void> {
   }
 }
 
+async function addShoppingListItemsOffline(
+  listId: number,
+  items: AddShoppingListItemInput[],
+): Promise<ShoppingList> {
+  const cached = await getCachedShoppingList(listId);
+  if (!cached) {
+    throw new Error("Cannot add items while offline — list is not cached.");
+  }
+
+  // Look up cached recipe titles so recipe chips & "By Recipe" grouping work offline
+  const uniqueRecipeIds = [
+    ...new Set(
+      items
+        .map((it) => it.recipe_id)
+        .filter((rid): rid is number => typeof rid === "number" && rid > 0),
+    ),
+  ];
+  const recipeTitleById = new Map<number, string>();
+  await Promise.all(
+    uniqueRecipeIds.map(async (rid) => {
+      const recipe = await getCachedRecipe(rid);
+      if (recipe?.title) {
+        recipeTitleById.set(rid, recipe.title);
+      }
+    }),
+  );
+
+  const added: ShoppingListItem[] = items
+    .filter((it) => it.name.trim())
+    .map((it) => {
+      const recipeTitle = it.recipe_id
+        ? recipeTitleById.get(it.recipe_id)
+        : undefined;
+      return {
+        id: nextOfflineTempId(),
+        shopping_list_id: listId,
+        name: it.name.trim(),
+        quantity: it.quantity.trim(),
+        unit: it.unit.trim(),
+        aisle: "Other",
+        checked: false,
+        ...(it.recipe_id
+          ? {
+              recipe_id: it.recipe_id,
+              ...(recipeTitle
+                ? {
+                    recipe_title: recipeTitle,
+                    recipes: [{ id: it.recipe_id, title: recipeTitle }],
+                  }
+                : {}),
+            }
+          : {}),
+      };
+    });
+
+  const nextItems = [...(cached.items ?? []), ...added];
+  const updatedList: ShoppingList = {
+    ...cached,
+    items: nextItems,
+    aisles: cached.aisles ?? [...GROCERY_AISLES],
+    item_count: nextItems.length,
+    checked_count: nextItems.filter((i) => i.checked).length,
+    updated_at: new Date().toISOString(),
+  };
+
+  await saveCachedShoppingList(updatedList);
+  await enqueueOutboxOp({
+    kind: "add_items",
+    listId,
+    tempItems: added.map((a) => ({ tempId: a.id, name: a.name })),
+    items,
+    createdAt: new Date().toISOString(),
+  });
+  await refreshPendingCount();
+  return updatedList;
+}
+
 export async function addShoppingListItems(
   listId: number,
   items: AddShoppingListItemInput[],
 ): Promise<ShoppingList> {
+  if (listId < 0) {
+    return addShoppingListItemsOffline(listId, items);
+  }
   try {
     const res = await apiFetch(`/api/shopping-lists/${listId}/items`, {
       method: "POST",
@@ -169,47 +295,43 @@ export async function addShoppingListItems(
     return updated;
   } catch (err) {
     if (!isOfflineError(err)) throw err;
-
-    const cached = await getCachedShoppingList(listId);
-    if (!cached) {
-      throw new Error("Cannot add items while offline — list is not cached.");
-    }
-
-    const now = Date.now();
-    const added: ShoppingListItem[] = items
-      .filter((it) => it.name.trim())
-      .map((it, idx) => ({
-        id: -(now + idx + 1),
-        shopping_list_id: listId,
-        name: it.name.trim(),
-        quantity: it.quantity.trim(),
-        unit: it.unit.trim(),
-        aisle: "Other",
-        checked: false,
-        ...(it.recipe_id ? { recipe_id: it.recipe_id } : {}),
-      }));
-
-    const nextItems = [...(cached.items ?? []), ...added];
-    const updatedList: ShoppingList = {
-      ...cached,
-      items: nextItems,
-      aisles: cached.aisles ?? [...GROCERY_AISLES],
-      item_count: nextItems.length,
-      checked_count: nextItems.filter((i) => i.checked).length,
-      updated_at: new Date().toISOString(),
-    };
-
-    await saveCachedShoppingList(updatedList);
-    await enqueueOutboxOp({
-      kind: "add_items",
-      listId,
-      tempItems: added.map((a) => ({ tempId: a.id, name: a.name })),
-      items,
-      createdAt: new Date().toISOString(),
-    });
-    await refreshPendingCount();
-    return updatedList;
+    return addShoppingListItemsOffline(listId, items);
   }
+}
+
+async function updateShoppingListItemOffline(
+  listId: number,
+  itemId: number,
+  patch: Partial<
+    Pick<ShoppingListItem, "checked" | "name" | "quantity" | "unit" | "aisle">
+  >,
+): Promise<ShoppingListItem> {
+  const cached = await getCachedShoppingList(listId);
+  const existing = cached?.items?.find((it) => it.id === itemId);
+  if (!cached || !cached.items || !existing) {
+    throw new Error("Item not found in offline cache.");
+  }
+
+  const updatedItem: ShoppingListItem = { ...existing, ...patch };
+  const nextItems = cached.items.map((it) =>
+    it.id === itemId ? updatedItem : it,
+  );
+  await saveCachedShoppingList({
+    ...cached,
+    items: nextItems,
+    item_count: nextItems.length,
+    checked_count: nextItems.filter((i) => i.checked).length,
+    updated_at: new Date().toISOString(),
+  });
+  await enqueueOutboxOp({
+    kind: "patch_item",
+    listId,
+    itemId,
+    patch,
+    createdAt: new Date().toISOString(),
+  });
+  await refreshPendingCount();
+  return updatedItem;
 }
 
 export async function updateShoppingListItem(
@@ -219,6 +341,9 @@ export async function updateShoppingListItem(
     Pick<ShoppingListItem, "checked" | "name" | "quantity" | "unit" | "aisle">
   >,
 ): Promise<ShoppingListItem> {
+  if (listId < 0 || itemId < 0) {
+    return updateShoppingListItemOffline(listId, itemId, patch);
+  }
   try {
     const res = await apiFetch(
       `/api/shopping-lists/${listId}/items/${itemId}`,
@@ -246,17 +371,17 @@ export async function updateShoppingListItem(
     return updatedItem;
   } catch (err) {
     if (!isOfflineError(err)) throw err;
+    return updateShoppingListItemOffline(listId, itemId, patch);
+  }
+}
 
-    const cached = await getCachedShoppingList(listId);
-    const existing = cached?.items?.find((it) => it.id === itemId);
-    if (!cached || !cached.items || !existing) {
-      throw new Error("Item not found in offline cache.");
-    }
-
-    const updatedItem: ShoppingListItem = { ...existing, ...patch };
-    const nextItems = cached.items.map((it) =>
-      it.id === itemId ? updatedItem : it,
-    );
+async function deleteShoppingListItemOffline(
+  listId: number,
+  itemId: number,
+): Promise<void> {
+  const cached = await getCachedShoppingList(listId);
+  if (cached && cached.items) {
+    const nextItems = cached.items.filter((it) => it.id !== itemId);
     await saveCachedShoppingList({
       ...cached,
       items: nextItems,
@@ -264,22 +389,23 @@ export async function updateShoppingListItem(
       checked_count: nextItems.filter((i) => i.checked).length,
       updated_at: new Date().toISOString(),
     });
-    await enqueueOutboxOp({
-      kind: "patch_item",
-      listId,
-      itemId,
-      patch,
-      createdAt: new Date().toISOString(),
-    });
-    await refreshPendingCount();
-    return updatedItem;
   }
+  await enqueueOutboxOp({
+    kind: "delete_item",
+    listId,
+    itemId,
+    createdAt: new Date().toISOString(),
+  });
+  await refreshPendingCount();
 }
 
 export async function deleteShoppingListItem(
   listId: number,
   itemId: number,
 ): Promise<void> {
+  if (listId < 0 || itemId < 0) {
+    return deleteShoppingListItemOffline(listId, itemId);
+  }
   try {
     const res = await apiFetch(
       `/api/shopping-lists/${listId}/items/${itemId}`,
@@ -302,31 +428,41 @@ export async function deleteShoppingListItem(
     }
   } catch (err) {
     if (!isOfflineError(err)) throw err;
-
-    const cached = await getCachedShoppingList(listId);
-    if (cached && cached.items) {
-      const nextItems = cached.items.filter((it) => it.id !== itemId);
-      await saveCachedShoppingList({
-        ...cached,
-        items: nextItems,
-        item_count: nextItems.length,
-        checked_count: nextItems.filter((i) => i.checked).length,
-        updated_at: new Date().toISOString(),
-      });
-    }
-    await enqueueOutboxOp({
-      kind: "delete_item",
-      listId,
-      itemId,
-      createdAt: new Date().toISOString(),
-    });
-    await refreshPendingCount();
+    return deleteShoppingListItemOffline(listId, itemId);
   }
+}
+
+async function clearCheckedShoppingListItemsOffline(
+  listId: number,
+): Promise<ShoppingList> {
+  const cached = await getCachedShoppingList(listId);
+  if (!cached) {
+    throw new Error("List not found in offline cache.");
+  }
+  const nextItems = (cached.items ?? []).filter((it) => !it.checked);
+  const updatedList: ShoppingList = {
+    ...cached,
+    items: nextItems,
+    item_count: nextItems.length,
+    checked_count: 0,
+    updated_at: new Date().toISOString(),
+  };
+  await saveCachedShoppingList(updatedList);
+  await enqueueOutboxOp({
+    kind: "clear_checked",
+    listId,
+    createdAt: new Date().toISOString(),
+  });
+  await refreshPendingCount();
+  return updatedList;
 }
 
 export async function clearCheckedShoppingListItems(
   listId: number,
 ): Promise<ShoppingList> {
+  if (listId < 0) {
+    return clearCheckedShoppingListItemsOffline(listId);
+  }
   try {
     const res = await apiFetch(`/api/shopping-lists/${listId}/checked`, {
       method: "DELETE",
@@ -336,26 +472,6 @@ export async function clearCheckedShoppingListItems(
     return updated;
   } catch (err) {
     if (!isOfflineError(err)) throw err;
-
-    const cached = await getCachedShoppingList(listId);
-    if (!cached) {
-      throw new Error("List not found in offline cache.");
-    }
-    const nextItems = (cached.items ?? []).filter((it) => !it.checked);
-    const updatedList: ShoppingList = {
-      ...cached,
-      items: nextItems,
-      item_count: nextItems.length,
-      checked_count: 0,
-      updated_at: new Date().toISOString(),
-    };
-    await saveCachedShoppingList(updatedList);
-    await enqueueOutboxOp({
-      kind: "clear_checked",
-      listId,
-      createdAt: new Date().toISOString(),
-    });
-    await refreshPendingCount();
-    return updatedList;
+    return clearCheckedShoppingListItemsOffline(listId);
   }
 }
