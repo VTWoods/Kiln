@@ -10,6 +10,8 @@ urlpatterns = [
     # Health
     path("api/health", health.health_view),
     # Recipes & Importer
+    path("api/recipes/categories", recipes.recipe_categories_view),
+    path("api/recipes/suggest-categories", recipes.suggest_categories_view),
     path("api/recipes/import-preview", recipes.import_preview_view),
     path("api/recipes/import-photo", recipes.import_photo_view),
     path("api/recipes/bookmarklet", recipes.bookmarklet_import_view),

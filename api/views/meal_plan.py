@@ -12,6 +12,7 @@ from django.views.decorators.csrf import csrf_exempt
 
 from api.models import MealPlanEntry, Recipe
 from api.services.pantry_staples import get_pantry_staple_keys, is_ingredient_staple
+from api.services.recipe_categories import sort_category_names
 from api.views import iso_timestamp, parse_json_body, parse_positive_int
 
 
@@ -40,6 +41,12 @@ def _serialize_entry(entry: MealPlanEntry) -> dict[str, Any]:
     ing_count = getattr(entry, "annotated_ingredient_count", None)
     if ing_count is None:
         ing_count = recipe.ingredients.count()
+    prefetched_cats = getattr(recipe, "_prefetched_objects_cache", {}).get("categories")
+    categories = (
+        sort_category_names(c.name for c in prefetched_cats)
+        if prefetched_cats is not None
+        else sort_category_names(recipe.categories.values_list("name", flat=True))
+    )
     return {
         "id": entry.id,
         "date": entry.date.isoformat(),
@@ -55,6 +62,7 @@ def _serialize_entry(entry: MealPlanEntry) -> dict[str, Any]:
             "cook_minutes": recipe.cook_minutes,
             "servings": recipe.servings,
             "ingredient_count": ing_count,
+            "categories": categories,
         },
     }
 
@@ -79,6 +87,7 @@ def meal_plan_week_view(request: HttpRequest) -> JsonResponse:
     entries = list(
         MealPlanEntry.objects.filter(date__range=(week_start, week_end))
         .select_related("recipe")
+        .prefetch_related("recipe__categories")
         .annotate(annotated_ingredient_count=Count("recipe__ingredients"))
         .order_by("date", "sort_order", "id")
     )
@@ -211,7 +220,7 @@ def meal_plan_ingredients_view(request: HttpRequest) -> JsonResponse:
     entries = list(
         MealPlanEntry.objects.filter(date__in=target_dates)
         .select_related("recipe")
-        .prefetch_related("recipe__ingredients")
+        .prefetch_related("recipe__ingredients", "recipe__categories")
         .order_by("date", "sort_order", "id")
     )
 

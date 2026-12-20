@@ -409,3 +409,142 @@ class RecipesViewTests(TestCase):
         self.assertTrue(body["fell_back"])
         self.assertEqual(stub.received_count, 2)
         self.assertEqual(stub.received_hint, "Use the chili recipe on page 2")
+
+    def test_recipe_categories_crud_filtering_and_listing(self) -> None:
+        # Create recipe with meal, region, and custom categories (plus duplicate/casing)
+        c1 = self.client.post(
+            "/api/recipes",
+            data=json.dumps(
+                {
+                    "title": "Shrimp Tacos",
+                    "servings": 4,
+                    "categories": ["mexican", "Dinner", "MEXICAN", "Weeknight"],
+                    "ingredients": [{"quantity": "1", "unit": "lb", "name": "shrimp"}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(c1.status_code, 201)
+        tacos = c1.json()
+        self.assertEqual(tacos["categories"], ["Dinner", "Mexican", "Weeknight"])
+
+        c2 = self.client.post(
+            "/api/recipes",
+            data=json.dumps(
+                {
+                    "title": "Baked Ziti",
+                    "servings": 6,
+                    "categories": ["Italian", "Pasta", "Dinner"],
+                    "ingredients": [{"quantity": "1", "unit": "lb", "name": "ziti"}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(c2.status_code, 201)
+        ziti = c2.json()
+        self.assertEqual(ziti["categories"], ["Dinner", "Pasta", "Italian"])
+
+        # Filter list endpoint by category (case-insensitive)
+        mex_list = self.client.get("/api/recipes?category=mexican")
+        self.assertEqual(mex_list.status_code, 200)
+        self.assertEqual([r["title"] for r in mex_list.json()], ["Shrimp Tacos"])
+
+        dinner_list = self.client.get("/api/recipes?category=Dinner")
+        self.assertEqual(dinner_list.status_code, 200)
+        self.assertEqual(len(dinner_list.json()), 2)
+
+        # GET /api/recipes/categories includes curated defaults + custom categories in use
+        cats_res = self.client.get("/api/recipes/categories")
+        self.assertEqual(cats_res.status_code, 200)
+        cats_body = cats_res.json()
+        self.assertIn("Dinner", cats_body["meal_categories"])
+        self.assertIn("Mexican", cats_body["region_categories"])
+        self.assertIn("Italian", cats_body["region_categories"])
+        self.assertIn("Weeknight", cats_body["categories"])
+
+        # PUT without 'categories' preserves existing categories
+        put_preserve = self.client.put(
+            f"/api/recipes/{tacos['id']}",
+            data=json.dumps(
+                {
+                    "title": "Crispy Shrimp Tacos",
+                    "servings": 4,
+                    "ingredients": [{"quantity": "1", "unit": "lb", "name": "shrimp"}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(put_preserve.status_code, 200)
+        self.assertEqual(
+            put_preserve.json()["categories"], ["Dinner", "Mexican", "Weeknight"]
+        )
+
+        # PATCH updates categories directly
+        patch_res = self.client.patch(
+            f"/api/recipes/{tacos['id']}",
+            data=json.dumps({"categories": ["Dinner", "Mexican"]}),
+            content_type="application/json",
+        )
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertEqual(patch_res.json()["categories"], ["Dinner", "Mexican"])
+
+        # Unused custom category no longer appears in /api/recipes/categories
+        cats_after = self.client.get("/api/recipes/categories").json()["categories"]
+        self.assertNotIn("Weeknight", cats_after)
+
+        # Invalid categories type returns 400
+        bad_patch = self.client.patch(
+            f"/api/recipes/{tacos['id']}",
+            data=json.dumps({"categories": "Mexican"}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_patch.status_code, 400)
+
+    def test_suggest_categories_endpoint(self) -> None:
+        from api.services.recipe_category_suggester import (
+            CategorySuggestionResult,
+            RecipeCategorySuggester,
+        )
+
+        class _StubSuggester(RecipeCategorySuggester):
+            def __init__(self) -> None:
+                self.last_kwargs: dict = {}
+
+            def suggest(self, **kwargs) -> CategorySuggestionResult:
+                self.last_kwargs = kwargs
+                return CategorySuggestionResult(
+                    categories=["Dinner", "Pasta", "Italian"],
+                    source="gemini",
+                    model_used="gemini-3.5-flash-lite",
+                )
+
+        # Reject empty body
+        bad = self.client.post(
+            "/api/recipes/suggest-categories",
+            data=json.dumps({"title": "   "}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad.status_code, 400)
+
+        stub = _StubSuggester()
+        with patch("api.views.recipes.get_category_suggester", return_value=stub):
+            res = self.client.post(
+                "/api/recipes/suggest-categories",
+                data=json.dumps(
+                    {
+                        "title": "Baked Ziti",
+                        "description": "Cheesy baked pasta",
+                        "ingredients": [{"name": "ziti"}, {"name": "ricotta"}],
+                        "source_url": "https://example.com/ziti",
+                        "existing_categories": ["Pasta"],
+                    }
+                ),
+                content_type="application/json",
+            )
+        self.assertEqual(res.status_code, 200)
+        body = res.json()
+        self.assertEqual(body["categories"], ["Dinner", "Pasta", "Italian"])
+        self.assertEqual(body["source"], "gemini")
+        self.assertEqual(body["model_used"], "gemini-3.5-flash-lite")
+        self.assertEqual(stub.last_kwargs["title"], "Baked Ziti")
+        self.assertEqual(stub.last_kwargs["ingredients"], ["ziti", "ricotta"])

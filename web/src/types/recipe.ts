@@ -1,3 +1,83 @@
+export const DEFAULT_MEAL_CATEGORIES = [
+  "Breakfast",
+  "Lunch",
+  "Dinner",
+  "Side Dish",
+  "Appetizer",
+  "Dessert",
+  "Pasta",
+  "Soup & Stew",
+  "Salad",
+  "Bread & Baking",
+  "Sauce & Condiment",
+  "Slow Cooker",
+] as const;
+
+export const DEFAULT_REGION_CATEGORIES = [
+  "American",
+  "British",
+  "Chinese",
+  "Cuban",
+  "French",
+  "Indian",
+  "Italian",
+  "Japanese",
+  "Korean",
+  "Mediterranean",
+  "Mexican",
+  "Polish",
+  "Thai",
+] as const;
+
+export const DEFAULT_RECIPE_CATEGORIES = [
+  ...DEFAULT_MEAL_CATEGORIES,
+  ...DEFAULT_REGION_CATEGORIES,
+] as const;
+
+const DEFAULT_CATEGORY_BY_KEY = new Map<string, string>(
+  DEFAULT_RECIPE_CATEGORIES.map((name) => [name.toLowerCase(), name]),
+);
+
+const DEFAULT_CATEGORY_ORDER = new Map<string, number>(
+  DEFAULT_RECIPE_CATEGORIES.map((name, idx) => [name.toLowerCase(), idx]),
+);
+
+const DEFAULT_REGION_SET = new Set<string>(
+  DEFAULT_REGION_CATEGORIES.map((name) => name.toLowerCase()),
+);
+
+export function isRegionCategory(name: string): boolean {
+  return DEFAULT_REGION_SET.has(name.trim().toLowerCase());
+}
+
+export function normalizeCategoryName(raw: string): string {
+  const cleaned = raw.trim().replace(/\s+/g, " ").slice(0, 50).trim();
+  if (!cleaned) return "";
+  return DEFAULT_CATEGORY_BY_KEY.get(cleaned.toLowerCase()) ?? cleaned;
+}
+
+export function sortRecipeCategories(categories: Iterable<string>): string[] {
+  const seen = new Map<string, string>();
+  for (const raw of categories) {
+    const cleaned = normalizeCategoryName(raw);
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (!seen.has(key)) {
+      seen.set(key, cleaned);
+    }
+  }
+  return [...seen.values()].sort((a, b) => {
+    const aKey = a.toLowerCase();
+    const bKey = b.toLowerCase();
+    const aOrder = DEFAULT_CATEGORY_ORDER.get(aKey);
+    const bOrder = DEFAULT_CATEGORY_ORDER.get(bKey);
+    if (aOrder !== undefined && bOrder !== undefined) return aOrder - bOrder;
+    if (aOrder !== undefined) return -1;
+    if (bOrder !== undefined) return 1;
+    return aKey.localeCompare(bKey);
+  });
+}
+
 export type RecipeIngredient = {
   id: number;
   recipe_id: number;
@@ -19,6 +99,7 @@ export type Recipe = {
   cook_minutes: number;
   source_url: string;
   image_url: string;
+  categories?: string[];
   ingredient_count: number;
   ingredient_names?: string[];
   ingredients?: RecipeIngredient[];
@@ -45,6 +126,7 @@ export type ImportedRecipe = {
   image_url: string;
   candidate_images: string[];
   ingredients: ImportedIngredient[];
+  categories?: string[];
 };
 
 export type IngredientInput = {
@@ -63,6 +145,7 @@ export type SaveRecipePayload = {
   cook_minutes: number;
   source_url: string;
   image_url: string;
+  categories?: string[];
   ingredients: IngredientInput[];
 };
 
@@ -113,6 +196,7 @@ export function matchesRecipeSearch(recipe: Recipe, rawQuery: string): boolean {
     recipe.title,
     recipe.description,
     recipe.source_url ? formatHostname(recipe.source_url) : "",
+    ...(recipe.categories ?? []),
     ...getSearchableIngredientNames(recipe),
   ]
     .filter(Boolean)

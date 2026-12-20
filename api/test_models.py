@@ -2,12 +2,20 @@ from __future__ import annotations
 
 from django.test import TestCase
 
-from api.models import Recipe, RecipeIngredient, ShoppingList, ShoppingListItem
+from api.models import (
+    Recipe,
+    RecipeCategory,
+    RecipeIngredient,
+    ShoppingList,
+    ShoppingListItem,
+)
 
 
 class RecipeModelTests(TestCase):
     def test_recipe_str_and_ingredient_ordering_and_cascade(self) -> None:
         recipe = Recipe.objects.create(title="Tomato Soup", servings=4)
+        cat = RecipeCategory.objects.create(name="Soup & Stew", name_key="soup & stew")
+        recipe.categories.add(cat)
         second = RecipeIngredient.objects.create(
             recipe=recipe, name="garlic", quantity="3", unit="cloves", sort_order=1
         )
@@ -16,11 +24,14 @@ class RecipeModelTests(TestCase):
         )
 
         self.assertEqual(str(recipe), "Tomato Soup")
+        self.assertEqual(str(cat), "Soup & Stew")
         self.assertEqual(str(first), "2 lbs tomatoes")
         self.assertEqual(list(recipe.ingredients.all()), [first, second])
+        self.assertEqual(list(recipe.categories.all()), [cat])
 
         recipe.delete()
         self.assertEqual(RecipeIngredient.objects.count(), 0)
+        self.assertEqual(RecipeCategory.objects.count(), 1)
 
 
 class ShoppingListModelTests(TestCase):

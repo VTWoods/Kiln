@@ -16,6 +16,7 @@ from .fetcher import DEFAULT_MAX_IMAGE_BYTES, FetchFailedError, InvalidURLError,
 from .images import _sniff_image_ext
 from .importer import ImportedRecipe
 from .ingredient_parser import ImportedIngredient, clean_text, parse_ingredient
+from .recipe_categories import DEFAULT_RECIPE_CATEGORIES, normalize_categories
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +84,14 @@ RECIPE_EXTRACTION_SCHEMA: dict[str, Any] = {
                 "(keep every temperature, time, quantity, and technique), without leading step numbers."
             ),
         },
+        "categories": {
+            "type": "array",
+            "items": {"type": "string"},
+            "description": (
+                "1 to 3 concise categories for the dish (meal/dish type plus region/cuisine if applicable), "
+                f"preferring values from: {', '.join(DEFAULT_RECIPE_CATEGORIES)}."
+            ),
+        },
     },
     "required": [
         "title",
@@ -106,6 +115,8 @@ _BASE_PROMPT = (
     "in your own words, like notes a cook would jot down — drop anecdotes, tips, and filler, "
     "but keep every temperature, time, quantity, doneness cue, and technique so the recipe still works. "
     "Description: write at most one short sentence of your own; never copy the headnote or introduction. "
+    "Categories: suggest 1-3 fitting categories (e.g. meal/dish type such as Dinner, Breakfast, Side Dish, Pasta, Dessert, "
+    "plus region/cuisine such as Mexican, Italian, Chinese, Korean if clearly applicable). "
     "If prep time, cook time, or servings are not shown, use 0 for times and 1 for servings. "
     "If no recipe is visible in the photo(s), return empty strings and empty arrays."
 )
@@ -326,6 +337,13 @@ def _parse_extracted_payload(raw_text: str) -> ImportedRecipe:
             if cleaned:
                 steps.append(cleaned)
 
+    raw_categories = data.get("categories")
+    categories = (
+        normalize_categories(raw_categories, apply_aliases=True)
+        if isinstance(raw_categories, list)
+        else []
+    )
+
     if not title and not ingredients and not steps:
         raise ParseFailedError(
             "Could not find a recipe in the uploaded photo(s). Try a clearer or closer shot."
@@ -342,6 +360,7 @@ def _parse_extracted_payload(raw_text: str) -> ImportedRecipe:
         image_url="",
         candidate_images=[],
         ingredients=ingredients,
+        categories=categories,
     )
 
 

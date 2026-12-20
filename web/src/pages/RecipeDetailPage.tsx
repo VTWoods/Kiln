@@ -376,6 +376,20 @@ export default function RecipeDetailPage() {
             </p>
           )}
 
+          {recipe.categories && recipe.categories.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {recipe.categories.map((cat) => (
+                <Link
+                  key={cat}
+                  to={`/recipes?category=${encodeURIComponent(cat)}`}
+                  className="inline-flex min-h-8 max-w-full items-center truncate rounded-full bg-amber-50 px-3 py-1 text-xs font-medium text-amber-900 ring-1 ring-amber-200/80 transition-colors hover:bg-amber-100"
+                >
+                  {cat}
+                </Link>
+              ))}
+            </div>
+          )}
+
           <div className="flex flex-wrap gap-2 pt-1 text-xs font-medium text-stone-700">
             <span className="rounded-full bg-stone-100 px-3 py-1">
               Servings: {recipe.servings}

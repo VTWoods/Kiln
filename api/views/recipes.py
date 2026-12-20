@@ -10,7 +10,7 @@ from django.db import transaction
 from django.http import FileResponse, HttpRequest, HttpResponse, JsonResponse
 from django.views.decorators.csrf import csrf_exempt
 
-from api.models import Recipe, RecipeIngredient
+from api.models import Recipe, RecipeCategory, RecipeIngredient
 from api.services.fetcher import (
     DEFAULT_MAX_IMAGE_BYTES,
     FetchFailedError,
@@ -26,7 +26,16 @@ from api.services.photo_extractor import (
     MAX_PHOTO_IMPORT_FILES,
     PhotoExtractorUnavailableError,
 )
+from api.services.recipe_categories import (
+    DEFAULT_MEAL_CATEGORIES,
+    DEFAULT_RECIPE_CATEGORIES,
+    DEFAULT_REGION_CATEGORIES,
+    category_key,
+    normalize_categories,
+    sort_category_names,
+)
 from api.views import (
+    get_category_suggester,
     get_image_store,
     get_importer,
     get_photo_extractor,
@@ -55,6 +64,37 @@ def _serialize_ingredient(
     }
 
 
+def _serialize_recipe_categories(recipe: Recipe) -> list[str]:
+    prefetched = getattr(recipe, "_prefetched_objects_cache", {}).get("categories")
+    if prefetched is not None:
+        return sort_category_names(c.name for c in prefetched)
+    return sort_category_names(recipe.categories.values_list("name", flat=True))
+
+
+def _sync_recipe_categories(recipe: Recipe, raw_names: list[str]) -> list[str]:
+    cleaned = normalize_categories(raw_names)
+    if not cleaned:
+        recipe.categories.clear()
+        return []
+
+    key_to_name = {category_key(name): name for name in cleaned}
+    existing = {
+        cat.name_key: cat
+        for cat in RecipeCategory.objects.filter(name_key__in=key_to_name.keys())
+    }
+    cats_to_set: list[RecipeCategory] = []
+    for key, name in key_to_name.items():
+        cat = existing.get(key)
+        if cat is None:
+            cat, _ = RecipeCategory.objects.get_or_create(
+                name_key=key, defaults={"name": name}
+            )
+        cats_to_set.append(cat)
+
+    recipe.categories.set(cats_to_set)
+    return sort_category_names(c.name for c in cats_to_set)
+
+
 def _serialize_recipe(
     recipe: Recipe,
     *,
@@ -71,6 +111,7 @@ def _serialize_recipe(
         "cook_minutes": recipe.cook_minutes,
         "source_url": recipe.source_url,
         "image_url": recipe.image_url,
+        "categories": _serialize_recipe_categories(recipe),
         "created_at": iso_timestamp(recipe.created_at),
         "updated_at": iso_timestamp(recipe.updated_at),
     }
@@ -168,6 +209,18 @@ def _validate_recipe_payload(data: dict[str, Any]) -> tuple[dict[str, Any] | Non
                 }
             )
 
+    has_categories = "categories" in data
+    raw_categories = data.get("categories")
+    if has_categories and raw_categories is not None and not isinstance(raw_categories, list):
+        return None, JsonResponse(
+            {"error": "categories must be a list of strings"}, status=400
+        )
+    categories = (
+        normalize_categories(raw_categories)
+        if isinstance(raw_categories, list)
+        else []
+    )
+
     cleaned = {
         "title": title,
         "description": str(data.get("description") or "").strip(),
@@ -178,6 +231,8 @@ def _validate_recipe_payload(data: dict[str, Any]) -> tuple[dict[str, Any] | Non
         "source_url": source_url,
         "image_url": str(data.get("image_url") or "").strip(),
         "ingredients": ingredients,
+        "categories": categories,
+        "has_categories": has_categories,
     }
     return cleaned, None
 
@@ -328,12 +383,102 @@ def import_draft_view(request: HttpRequest, token: str) -> JsonResponse:
     return JsonResponse(preview.to_dict(), status=200)
 
 
+def recipe_categories_view(request: HttpRequest) -> JsonResponse:
+    """GET /api/recipes/categories -> curated defaults plus any custom categories in use."""
+    if request.method != "GET":
+        return JsonResponse({"error": "method not allowed"}, status=405)
+
+    used_names = list(
+        RecipeCategory.objects.filter(recipes__isnull=False)
+        .distinct()
+        .values_list("name", flat=True)
+    )
+    all_categories = sort_category_names([*DEFAULT_RECIPE_CATEGORIES, *used_names])
+    return JsonResponse(
+        {
+            "defaults": list(DEFAULT_RECIPE_CATEGORIES),
+            "meal_categories": list(DEFAULT_MEAL_CATEGORIES),
+            "region_categories": list(DEFAULT_REGION_CATEGORIES),
+            "categories": all_categories,
+        },
+        status=200,
+    )
+
+
+@csrf_exempt
+def suggest_categories_view(request: HttpRequest) -> JsonResponse:
+    """POST /api/recipes/suggest-categories -> suggest meal/dish & region categories with Gemini."""
+    if request.method != "POST":
+        return JsonResponse({"error": "method not allowed"}, status=405)
+
+    data, err_resp = parse_json_body(request)
+    if err_resp is not None or data is None:
+        return err_resp or JsonResponse({"error": "invalid request body"}, status=400)
+
+    title = str(data.get("title") or "").strip()
+    description = str(data.get("description") or "").strip()
+    source_url = str(data.get("source_url") or "").strip()
+
+    raw_ingredients = data.get("ingredients")
+    ingredient_names: list[str] = []
+    if isinstance(raw_ingredients, list):
+        for item in raw_ingredients:
+            if isinstance(item, str) and item.strip():
+                ingredient_names.append(item.strip())
+            elif isinstance(item, dict):
+                name = str(item.get("name") or "").strip()
+                if name:
+                    ingredient_names.append(name)
+
+    raw_existing = data.get("existing_categories")
+    existing_categories = (
+        [str(c) for c in raw_existing if isinstance(c, str)]
+        if isinstance(raw_existing, list)
+        else []
+    )
+
+    if not title and not description and not ingredient_names:
+        return JsonResponse(
+            {"error": "provide recipe title, description, or ingredients"},
+            status=400,
+        )
+
+    used_names = list(
+        RecipeCategory.objects.filter(recipes__isnull=False)
+        .distinct()
+        .values_list("name", flat=True)
+    )
+    available_categories = sort_category_names(
+        [*DEFAULT_RECIPE_CATEGORIES, *used_names]
+    )
+
+    result = get_category_suggester().suggest(
+        title=title,
+        description=description,
+        ingredients=ingredient_names,
+        source_url=source_url,
+        existing_categories=existing_categories,
+        available_categories=available_categories,
+    )
+    return JsonResponse(
+        {
+            "categories": result.categories,
+            "source": result.source,
+            "model_used": result.model_used,
+        },
+        status=200,
+    )
+
+
 @csrf_exempt
 def recipes_collection_view(request: HttpRequest) -> JsonResponse:
     if request.method == "GET":
-        qs = Recipe.objects.prefetch_related("ingredients").order_by(
+        qs = Recipe.objects.prefetch_related("ingredients", "categories").order_by(
             "-created_at", "-id"
         )
+        cat_filter = request.GET.get("category", "").strip()
+        if cat_filter:
+            qs = qs.filter(categories__name_key=category_key(cat_filter)).distinct()
         return JsonResponse(
             [_serialize_recipe(r) for r in qs],
             safe=False,
@@ -383,6 +528,8 @@ def recipes_collection_view(request: HttpRequest) -> JsonResponse:
                             for idx, ing in enumerate(cleaned["ingredients"])
                         ]
                     )
+                if cleaned["categories"]:
+                    _sync_recipe_categories(recipe, cleaned["categories"])
         except Exception:
             if newly_cached:
                 store.delete_local(image_url)
@@ -405,9 +552,41 @@ def recipe_detail_view(request: HttpRequest, recipe_id: str) -> HttpResponse:
 
     if request.method == "GET":
         try:
-            recipe = Recipe.objects.prefetch_related("ingredients").get(pk=rid)
+            recipe = Recipe.objects.prefetch_related("ingredients", "categories").get(
+                pk=rid
+            )
         except Recipe.DoesNotExist:
             return JsonResponse({"error": "recipe not found"}, status=404)
+        return JsonResponse(
+            _serialize_recipe(recipe, include_ingredients=True), status=200
+        )
+
+    if request.method == "PATCH":
+        data, err_resp = parse_json_body(request)
+        if err_resp is not None or data is None:
+            return err_resp or JsonResponse({"error": "invalid request body"}, status=400)
+
+        if "categories" not in data:
+            return JsonResponse(
+                {"error": "provide 'categories' to update"}, status=400
+            )
+        raw_categories = data.get("categories")
+        if raw_categories is not None and not isinstance(raw_categories, list):
+            return JsonResponse(
+                {"error": "categories must be a list of strings"}, status=400
+            )
+
+        try:
+            recipe = Recipe.objects.get(pk=rid)
+        except Recipe.DoesNotExist:
+            return JsonResponse({"error": "recipe not found"}, status=404)
+
+        with transaction.atomic():
+            _sync_recipe_categories(
+                recipe, raw_categories if isinstance(raw_categories, list) else []
+            )
+            recipe.save(update_fields=["updated_at"])
+
         return JsonResponse(
             _serialize_recipe(recipe, include_ingredients=True), status=200
         )
@@ -462,6 +641,8 @@ def recipe_detail_view(request: HttpRequest, recipe_id: str) -> HttpResponse:
                             for idx, ing in enumerate(cleaned["ingredients"])
                         ]
                     )
+                if cleaned["has_categories"]:
+                    _sync_recipe_categories(recipe, cleaned["categories"])
         except Exception:
             if newly_cached:
                 store.delete_local(image_url)

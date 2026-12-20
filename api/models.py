@@ -3,6 +3,21 @@ from __future__ import annotations
 from django.db import models
 
 
+class RecipeCategory(models.Model):
+    """Reusable recipe category/cuisine tag (curated defaults + user custom categories)."""
+
+    name = models.TextField()
+    name_key = models.TextField(unique=True)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "recipe_categories"
+        ordering = ["name", "id"]
+
+    def __str__(self) -> str:
+        return self.name
+
+
 class Recipe(models.Model):
     title = models.TextField()
     description = models.TextField(blank=True, default="")
@@ -12,6 +27,12 @@ class Recipe(models.Model):
     cook_minutes = models.IntegerField(default=0)
     source_url = models.TextField(blank=True, default="")
     image_url = models.TextField(blank=True, default="")
+    categories = models.ManyToManyField(
+        RecipeCategory,
+        blank=True,
+        related_name="recipes",
+        db_table="recipe_category_links",
+    )
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
 

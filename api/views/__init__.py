@@ -12,6 +12,10 @@ from api.services.fetcher import SafeFetcher
 from api.services.images import ImageStore
 from api.services.importer import RecipeImporter, RecipeScrapersImporter
 from api.services.photo_extractor import GeminiPhotoRecipeExtractor, PhotoRecipeExtractor
+from api.services.recipe_category_suggester import (
+    HybridRecipeCategorySuggester,
+    RecipeCategorySuggester,
+)
 
 
 def parse_json_body(request: HttpRequest) -> tuple[dict[str, Any] | None, JsonResponse | None]:
@@ -59,4 +63,12 @@ def get_photo_extractor() -> PhotoRecipeExtractor:
         api_key=settings.GEMINI_API_KEY,
         model=settings.GEMINI_MODEL,
         fallback_model=settings.GEMINI_FALLBACK_MODEL,
+    )
+
+
+def get_category_suggester() -> RecipeCategorySuggester:
+    return HybridRecipeCategorySuggester(
+        api_key=settings.GEMINI_API_KEY,
+        model=settings.GEMINI_FALLBACK_MODEL,
+        fallback_model=settings.GEMINI_MODEL,
     )

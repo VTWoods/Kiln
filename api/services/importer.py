@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from recipe_scrapers import scrape_html
@@ -16,6 +16,7 @@ from .fetcher import (
 )
 from .images import extract_candidate_images
 from .ingredient_parser import ImportedIngredient, clean_text, parse_ingredient
+from .recipe_categories import suggest_categories_from_metadata
 
 FIRST_INT_RE = re.compile(r"\d+")
 MAX_SUPPLIED_HTML_BYTES = 10 * 1024 * 1024  # 10 MiB
@@ -33,6 +34,7 @@ class ImportedRecipe:
     image_url: str
     candidate_images: list[str]
     ingredients: list[ImportedIngredient]
+    categories: list[str] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -46,6 +48,7 @@ class ImportedRecipe:
             "image_url": self.image_url,
             "candidate_images": self.candidate_images,
             "ingredients": [ing.to_dict() for ing in self.ingredients],
+            "categories": list(self.categories),
         }
 
 
@@ -152,6 +155,10 @@ class RecipeScrapersImporter(RecipeImporter):
         )
         selected_image = candidate_images[0] if candidate_images else ""
 
+        raw_category = str(_safe_call(scraper.category, "") or "")
+        raw_cuisine = str(_safe_call(scraper.cuisine, "") or "")
+        categories = suggest_categories_from_metadata(raw_category, raw_cuisine)
+
         return ImportedRecipe(
             title=title,
             description=description,
@@ -163,4 +170,5 @@ class RecipeScrapersImporter(RecipeImporter):
             image_url=selected_image,
             candidate_images=candidate_images,
             ingredients=ingredients,
+            categories=categories,
         )

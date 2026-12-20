@@ -10,11 +10,15 @@ import {
   formatHostname,
   formatMinutes,
   getMatchingIngredients,
+  isRegionCategory,
   isSafeHttpUrl,
   matchesRecipeSearch,
+  sortRecipeCategories,
   type ImportedRecipe,
   type Recipe,
 } from "../types/recipe";
+
+const UNCATEGORIZED_FILTER = "__uncategorized__";
 
 function extractSharedUrl(
   shareUrl: string | null,
@@ -44,6 +48,17 @@ export default function RecipesPage() {
   const [loadingDraft, setLoadingDraft] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [searchQuery, setSearchQuery] = useState("");
+  const legacyCategoryParam = searchParams.get("category")?.trim() || "";
+  const selectedMeal =
+    searchParams.get("meal")?.trim() ||
+    (legacyCategoryParam && !isRegionCategory(legacyCategoryParam)
+      ? legacyCategoryParam
+      : "");
+  const selectedRegion =
+    searchParams.get("region")?.trim() ||
+    (legacyCategoryParam && isRegionCategory(legacyCategoryParam)
+      ? legacyCategoryParam
+      : "");
   const [failedImages, setFailedImages] = useState<Set<number>>(
     () => new Set(),
   );
@@ -168,12 +183,131 @@ export default function RecipesPage() {
     setShowImportModal(false);
   };
 
+  const updateCategoryFilters = (next: {
+    meal?: string;
+    region?: string;
+  }) => {
+    const nextParams = new URLSearchParams(searchParams);
+    nextParams.delete("category");
+    const mealVal = next.meal !== undefined ? next.meal : selectedMeal;
+    const regionVal = next.region !== undefined ? next.region : selectedRegion;
+    if (mealVal) {
+      nextParams.set("meal", mealVal);
+    } else {
+      nextParams.delete("meal");
+    }
+    if (regionVal) {
+      nextParams.set("region", regionVal);
+    } else {
+      nextParams.delete("region");
+    }
+    setSearchParams(nextParams, { replace: true });
+  };
+
+  const toggleBadgeCategory = (category: string) => {
+    if (isRegionCategory(category)) {
+      const isActive =
+        selectedRegion.toLowerCase() === category.toLowerCase();
+      updateCategoryFilters({ region: isActive ? "" : category });
+    } else {
+      const isActive = selectedMeal.toLowerCase() === category.toLowerCase();
+      updateCategoryFilters({ meal: isActive ? "" : category });
+    }
+  };
+
+  const { mealOptions, regionOptions, uncategorizedCount } = useMemo(() => {
+    const mealCounts = new Map<string, { label: string; count: number }>();
+    const regionCounts = new Map<string, { label: string; count: number }>();
+    let uncategorized = 0;
+
+    for (const recipe of recipes) {
+      const cats = recipe.categories ?? [];
+      if (cats.length === 0) {
+        uncategorized += 1;
+        continue;
+      }
+      const seenOnRecipe = new Set<string>();
+      for (const raw of cats) {
+        const key = raw.toLowerCase();
+        if (seenOnRecipe.has(key)) continue;
+        seenOnRecipe.add(key);
+        const targetMap = isRegionCategory(raw) ? regionCounts : mealCounts;
+        const existing = targetMap.get(key);
+        if (existing) {
+          existing.count += 1;
+        } else {
+          targetMap.set(key, { label: raw, count: 1 });
+        }
+      }
+    }
+
+    const meals = sortRecipeCategories(
+      [...mealCounts.values()].map((c) => c.label),
+    ).map((label) => ({
+      label,
+      count: mealCounts.get(label.toLowerCase())?.count ?? 0,
+    }));
+
+    const regions = sortRecipeCategories(
+      [...regionCounts.values()].map((c) => c.label),
+    ).map((label) => ({
+      label,
+      count: regionCounts.get(label.toLowerCase())?.count ?? 0,
+    }));
+
+    return {
+      mealOptions: meals,
+      regionOptions: regions,
+      uncategorizedCount: uncategorized,
+    };
+  }, [recipes]);
+
+  const activeMealLabel = useMemo(() => {
+    if (!selectedMeal) return "";
+    if (selectedMeal === UNCATEGORIZED_FILTER) return "Uncategorized";
+    const lower = selectedMeal.toLowerCase();
+    return (
+      mealOptions.find((c) => c.label.toLowerCase() === lower)?.label ??
+      selectedMeal
+    );
+  }, [selectedMeal, mealOptions]);
+
+  const activeRegionLabel = useMemo(() => {
+    if (!selectedRegion) return "";
+    const lower = selectedRegion.toLowerCase();
+    return (
+      regionOptions.find((c) => c.label.toLowerCase() === lower)?.label ??
+      selectedRegion
+    );
+  }, [selectedRegion, regionOptions]);
+
   const filteredRecipes = useMemo(() => {
-    if (!searchQuery.trim()) return recipes;
-    return recipes.filter((recipe) => matchesRecipeSearch(recipe, searchQuery));
-  }, [recipes, searchQuery]);
+    let result = recipes;
+    if (selectedMeal === UNCATEGORIZED_FILTER) {
+      result = result.filter((r) => (r.categories ?? []).length === 0);
+    } else if (selectedMeal) {
+      const targetKey = selectedMeal.toLowerCase();
+      result = result.filter((r) =>
+        (r.categories ?? []).some((c) => c.toLowerCase() === targetKey),
+      );
+    }
+    if (selectedRegion) {
+      const targetKey = selectedRegion.toLowerCase();
+      result = result.filter((r) =>
+        (r.categories ?? []).some((c) => c.toLowerCase() === targetKey),
+      );
+    }
+    if (searchQuery.trim()) {
+      result = result.filter((recipe) =>
+        matchesRecipeSearch(recipe, searchQuery),
+      );
+    }
+    return result;
+  }, [recipes, selectedMeal, selectedRegion, searchQuery]);
 
   const trimmedQuery = searchQuery.trim();
+  const hasCategoryFilter = Boolean(selectedMeal || selectedRegion);
+  const hasAnyCategories = mealOptions.length > 0 || regionOptions.length > 0;
 
   return (
     <section className="space-y-4 sm:space-y-6">
@@ -201,24 +335,104 @@ export default function RecipesPage() {
       </div>
 
       {recipes.length > 0 && (
-        <div className="relative">
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search by title, ingredient, or site…"
-            aria-label="Filter recipes"
-            className="w-full appearance-none rounded-xl border border-stone-200 bg-white py-2.5 pr-11 pl-3.5 text-base text-stone-900 shadow-2xs placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:py-2 sm:text-sm [&::-webkit-search-cancel-button]:hidden"
-          />
-          {searchQuery && (
-            <button
-              type="button"
-              onClick={() => setSearchQuery("")}
-              aria-label="Clear search"
-              className="absolute top-1/2 right-1 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700"
-            >
-              ✕
-            </button>
+        <div className="space-y-2">
+          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+            <div className="relative min-w-0 flex-1">
+              <input
+                type="search"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Search by title, ingredient, category, or site…"
+                aria-label="Filter recipes"
+                className="w-full appearance-none rounded-xl border border-stone-200 bg-white py-2.5 pr-11 pl-3.5 text-base text-stone-900 shadow-2xs placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:py-2 sm:text-sm [&::-webkit-search-cancel-button]:hidden"
+              />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  aria-label="Clear search"
+                  className="absolute top-1/2 right-1 inline-flex h-9 w-9 -translate-y-1/2 items-center justify-center rounded-lg text-stone-400 transition-colors hover:bg-stone-100 hover:text-stone-700"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            {hasAnyCategories && (
+              <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
+                {(mealOptions.length > 0 || uncategorizedCount > 0) && (
+                  <select
+                    value={activeMealLabel ? (selectedMeal === UNCATEGORIZED_FILTER ? UNCATEGORIZED_FILTER : activeMealLabel) : ""}
+                    onChange={(e) =>
+                      updateCategoryFilters({ meal: e.target.value })
+                    }
+                    aria-label="Filter by meal or dish"
+                    className={[
+                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
+                      selectedMeal
+                        ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
+                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
+                    ].join(" ")}
+                  >
+                    <option value="">All meals</option>
+                    {mealOptions.map((opt) => (
+                      <option key={opt.label} value={opt.label}>
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
+                    {uncategorizedCount > 0 && (
+                      <option value={UNCATEGORIZED_FILTER}>
+                        Uncategorized ({uncategorizedCount})
+                      </option>
+                    )}
+                  </select>
+                )}
+
+                {regionOptions.length > 0 && (
+                  <select
+                    value={activeRegionLabel}
+                    onChange={(e) =>
+                      updateCategoryFilters({ region: e.target.value })
+                    }
+                    aria-label="Filter by region or cuisine"
+                    className={[
+                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
+                      selectedRegion
+                        ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
+                        : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
+                    ].join(" ")}
+                  >
+                    <option value="">All regions</option>
+                    {regionOptions.map((opt) => (
+                      <option key={opt.label} value={opt.label}>
+                        {opt.label} ({opt.count})
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+          </div>
+
+          {(hasCategoryFilter || trimmedQuery) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 px-0.5 text-xs text-stone-500">
+              <span>
+                Showing{" "}
+                <strong className="font-medium text-stone-800">
+                  {filteredRecipes.length}
+                </strong>{" "}
+                of {recipes.length} recipe{recipes.length === 1 ? "" : "s"}
+              </span>
+              {hasCategoryFilter && (
+                <button
+                  type="button"
+                  onClick={() => updateCategoryFilters({ meal: "", region: "" })}
+                  className="rounded-md px-1.5 py-0.5 font-medium text-amber-700 hover:bg-amber-50 hover:text-amber-800"
+                >
+                  Clear filters
+                </button>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -348,15 +562,39 @@ export default function RecipesPage() {
       ) : filteredRecipes.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-stone-300 bg-white p-8 text-center">
           <p className="text-base font-medium text-stone-800">
-            No recipes match &ldquo;{trimmedQuery}&rdquo;
+            {(() => {
+              const filterSummary = [activeRegionLabel, activeMealLabel]
+                .filter(Boolean)
+                .join(" · ");
+              if (trimmedQuery && filterSummary) {
+                return `No ${filterSummary} recipes match "${trimmedQuery}"`;
+              }
+              if (filterSummary) {
+                return `No ${filterSummary} recipes found`;
+              }
+              return `No recipes match "${trimmedQuery}"`;
+            })()}
           </p>
-          <button
-            type="button"
-            onClick={() => setSearchQuery("")}
-            className="mt-3 inline-flex min-h-10 items-center rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50"
-          >
-            Clear search
-          </button>
+          <div className="mt-3 flex flex-wrap justify-center gap-2">
+            {trimmedQuery && (
+              <button
+                type="button"
+                onClick={() => setSearchQuery("")}
+                className="inline-flex min-h-10 items-center rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50"
+              >
+                Clear search
+              </button>
+            )}
+            {hasCategoryFilter && (
+              <button
+                type="button"
+                onClick={() => updateCategoryFilters({ meal: "", region: "" })}
+                className="inline-flex min-h-10 items-center rounded-lg border border-stone-300 bg-white px-4 py-2 text-sm font-medium text-stone-700 hover:bg-stone-50"
+              >
+                Reset filters
+              </button>
+            )}
+          </div>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 sm:gap-5 lg:grid-cols-3">
@@ -408,6 +646,31 @@ export default function RecipesPage() {
                   >
                     {recipe.title}
                   </Link>
+
+                  {recipe.categories && recipe.categories.length > 0 && (
+                    <div className="mt-1.5 flex min-w-0 flex-wrap gap-1">
+                      {recipe.categories.map((cat) => {
+                        const isActive = isRegionCategory(cat)
+                          ? selectedRegion.toLowerCase() === cat.toLowerCase()
+                          : selectedMeal.toLowerCase() === cat.toLowerCase();
+                        return (
+                          <button
+                            key={cat}
+                            type="button"
+                            onClick={() => toggleBadgeCategory(cat)}
+                            className={[
+                              "max-w-full truncate rounded-full px-2 py-0.5 text-[11px] font-medium transition-colors",
+                              isActive
+                                ? "bg-amber-600 text-white"
+                                : "bg-amber-50 text-amber-800 ring-1 ring-amber-200/70 hover:bg-amber-100",
+                            ].join(" ")}
+                          >
+                            {cat}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  )}
 
                   {recipe.description && (
                     <div className="hidden sm:block">

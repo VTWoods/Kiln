@@ -6,6 +6,7 @@ export type MealPlanRecipeSummary = {
   cook_minutes: number;
   servings: number;
   ingredient_count: number;
+  categories?: string[];
 };
 
 export type MealPlanEntry = {

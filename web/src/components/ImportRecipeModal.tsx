@@ -10,14 +10,20 @@ import {
   createRecipe,
   importRecipeFromPhotos,
   importRecipePreview,
+  listRecipeCategories,
   parseIngredientLines,
   rotateImage,
+  suggestRecipeCategories,
   updateRecipe,
   uploadRecipeImage,
 } from "../api/recipes";
 import {
+  DEFAULT_MEAL_CATEGORIES,
+  DEFAULT_REGION_CATEGORIES,
   formatHostname,
   isSafeHttpUrl,
+  normalizeCategoryName,
+  sortRecipeCategories,
   type ImportedRecipe,
   type IngredientInput,
   type Recipe,
@@ -134,6 +140,27 @@ export default function ImportRecipeModal({
   const [description, setDescription] = useState(
     editingRecipe?.description || initialPreview?.description || "",
   );
+  const [categories, setCategories] = useState<string[]>(() =>
+    sortRecipeCategories(
+      editingRecipe?.categories ?? initialPreview?.categories ?? [],
+    ),
+  );
+  const [availableCategories, setAvailableCategories] = useState<string[]>(() =>
+    sortRecipeCategories([
+      ...DEFAULT_MEAL_CATEGORIES,
+      ...DEFAULT_REGION_CATEGORIES,
+      ...(editingRecipe?.categories ?? []),
+      ...(initialPreview?.categories ?? []),
+    ]),
+  );
+  const [customCategoryInput, setCustomCategoryInput] = useState("");
+  const [suggestingCategories, setSuggestingCategories] = useState(false);
+  const [categorySuggestionNote, setCategorySuggestionNote] = useState<
+    string | null
+  >(null);
+  const categoriesTouchedRef = useRef(false);
+  const suggestRequestRef = useRef(0);
+  const initialDraftSuggestedRef = useRef(false);
   const [instructions, setInstructions] = useState(
     editingRecipe?.instructions || initialPreview?.instructions || "",
   );
@@ -354,14 +381,113 @@ export default function ImportRecipeModal({
     }
   };
 
-  const applyPreview = (preview: ImportedRecipe) => {
+  useEffect(() => {
+    let active = true;
+    void listRecipeCategories()
+      .then((res) => {
+        if (!active) return;
+        setAvailableCategories((prev) =>
+          sortRecipeCategories([...prev, ...(res.categories ?? [])]),
+        );
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const toggleCategory = (name: string) => {
+    const normalized = normalizeCategoryName(name);
+    if (!normalized) return;
+    categoriesTouchedRef.current = true;
+    setCategorySuggestionNote(null);
+    const key = normalized.toLowerCase();
+    setCategories((prev) => {
+      const exists = prev.some((c) => c.toLowerCase() === key);
+      if (exists) {
+        return prev.filter((c) => c.toLowerCase() !== key);
+      }
+      return sortRecipeCategories([...prev, normalized]);
+    });
+  };
+
+  const handleAddCustomCategory = () => {
+    const normalized = normalizeCategoryName(customCategoryInput);
+    if (!normalized) return;
+    categoriesTouchedRef.current = true;
+    setCategorySuggestionNote(null);
+    setAvailableCategories((prev) => sortRecipeCategories([...prev, normalized]));
+    setCategories((prev) => sortRecipeCategories([...prev, normalized]));
+    setCustomCategoryInput("");
+  };
+
+  const runCategoryLookup = async (
+    input: {
+      title: string;
+      description: string;
+      ingredients: string[];
+      source_url: string;
+      existing_categories: string[];
+    },
+    options: { forceApply?: boolean } = {},
+  ) => {
+    if (
+      !input.title.trim() &&
+      !input.description.trim() &&
+      input.ingredients.length === 0
+    ) {
+      return;
+    }
+    const requestId = ++suggestRequestRef.current;
+    setSuggestingCategories(true);
+    setCategorySuggestionNote(null);
+    try {
+      const result = await suggestRecipeCategories(input);
+      if (requestId !== suggestRequestRef.current) return;
+      if (!options.forceApply && categoriesTouchedRef.current) return;
+
+      const suggested = sortRecipeCategories(result.categories ?? []);
+      if (suggested.length > 0) {
+        setCategories(suggested);
+        setAvailableCategories((prev) =>
+          sortRecipeCategories([...prev, ...suggested]),
+        );
+        setCategorySuggestionNote(
+          result.source === "gemini"
+            ? "Suggested with Gemini"
+            : "Suggested automatically",
+        );
+      }
+    } catch {
+      // Non-fatal: user can still choose categories manually
+    } finally {
+      if (requestId === suggestRequestRef.current) {
+        setSuggestingCategories(false);
+      }
+    }
+  };
+
+  const applyPreview = (
+    preview: ImportedRecipe,
+    options: { lookupCategories?: boolean } = {},
+  ) => {
+    const resolvedSourceUrl = preview.source_url || urlInput.trim();
+    const initialCats = sortRecipeCategories(preview.categories ?? []);
+    categoriesTouchedRef.current = false;
+    setCategorySuggestionNote(null);
     setTitle(preview.title || "");
     setDescription(preview.description || "");
+    setCategories(initialCats);
+    if (initialCats.length > 0) {
+      setAvailableCategories((prev) =>
+        sortRecipeCategories([...prev, ...initialCats]),
+      );
+    }
     setInstructions(preview.instructions || "");
     setServings(preview.servings > 0 ? preview.servings : 1);
     setPrepMinutes(preview.prep_minutes >= 0 ? preview.prep_minutes : 0);
     setCookMinutes(preview.cook_minutes >= 0 ? preview.cook_minutes : 0);
-    setSourceUrl(preview.source_url || urlInput.trim());
+    setSourceUrl(resolvedSourceUrl);
     setCandidateImages(preview.candidate_images || []);
     setSelectedImage(
       preview.image_url ||
@@ -382,6 +508,18 @@ export default function ImportRecipeModal({
     );
     setIsManual(false);
     setStep("preview");
+
+    if (options.lookupCategories) {
+      void runCategoryLookup({
+        title: preview.title || "",
+        description: preview.description || "",
+        ingredients: (preview.ingredients ?? [])
+          .map((i) => i.name)
+          .filter(Boolean),
+        source_url: resolvedSourceUrl,
+        existing_categories: initialCats,
+      });
+    }
   };
 
   const openManualEntry = () => {
@@ -390,6 +528,11 @@ export default function ImportRecipeModal({
     setExtractedMeta(null);
     setIsManual(true);
     setSourceUrl("");
+    suggestRequestRef.current += 1;
+    setSuggestingCategories(false);
+    categoriesTouchedRef.current = false;
+    setCategorySuggestionNote(null);
+    setCategories([]);
     setCandidateImages([]);
     setFailedImages({});
     if (ingredients.length === 0) {
@@ -468,7 +611,7 @@ export default function ImportRecipeModal({
     try {
       const preview = await importRecipePreview(targetUrl, html);
       setExtractedMeta(null);
-      applyPreview(preview);
+      applyPreview(preview, { lookupCategories: true });
     } catch (err: unknown) {
       setWasBlocked(err instanceof ApiError && err.blocked);
       setError(
@@ -485,6 +628,25 @@ export default function ImportRecipeModal({
     autoFetchedRef.current = true;
     void fetchRecipePreview(initialUrl.trim());
     // Trigger once on mount when opened from Android Web Share Target
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Automatically look up categories with Gemini when opened from a bookmarklet draft
+  useEffect(() => {
+    if (!initialPreview || editingRecipe) return;
+    if (initialDraftSuggestedRef.current) return;
+    initialDraftSuggestedRef.current = true;
+    void runCategoryLookup({
+      title: initialPreview.title || "",
+      description: initialPreview.description || "",
+      ingredients: (initialPreview.ingredients ?? [])
+        .map((i) => i.name)
+        .filter(Boolean),
+      source_url: initialPreview.source_url || "",
+      existing_categories: sortRecipeCategories(
+        initialPreview.categories ?? [],
+      ),
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -539,6 +701,7 @@ export default function ImportRecipeModal({
         cook_minutes: Math.max(0, cookMinutes),
         source_url: sourceUrl.trim(),
         image_url: imageUrl,
+        categories: sortRecipeCategories(categories),
         ingredients: ingredients
           .map((ing) => ({
             quantity: ing.quantity.trim(),
@@ -681,6 +844,9 @@ export default function ImportRecipeModal({
             onClick={() => {
               setError(null);
               setIsManual(false);
+              suggestRequestRef.current += 1;
+              setSuggestingCategories(false);
+              setCategorySuggestionNote(null);
               setStep("source");
             }}
             disabled={saving || uploadingPhoto}
@@ -1257,6 +1423,191 @@ export default function ImportRecipeModal({
               />
             </div>
           </div>
+
+          {/* Categories */}
+          {(() => {
+            const mealSet = new Set<string>(
+              DEFAULT_MEAL_CATEGORIES.map((c) => c.toLowerCase()),
+            );
+            const regionSet = new Set<string>(
+              DEFAULT_REGION_CATEGORIES.map((c) => c.toLowerCase()),
+            );
+            const selectedKeys = new Set(
+              categories.map((c) => c.toLowerCase()),
+            );
+            const unselectedMeals = DEFAULT_MEAL_CATEGORIES.filter(
+              (c) => !selectedKeys.has(c.toLowerCase()),
+            );
+            const unselectedRegions = DEFAULT_REGION_CATEGORIES.filter(
+              (c) => !selectedKeys.has(c.toLowerCase()),
+            );
+            const unselectedCustom = sortRecipeCategories(
+              availableCategories,
+            ).filter(
+              (c) =>
+                !mealSet.has(c.toLowerCase()) &&
+                !regionSet.has(c.toLowerCase()) &&
+                !selectedKeys.has(c.toLowerCase()),
+            );
+
+            return (
+              <div className="space-y-3 rounded-xl border border-stone-200 bg-stone-50/50 p-3.5">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <label className="text-sm font-medium text-stone-800">
+                      Categories
+                    </label>
+                    {suggestingCategories ? (
+                      <span className="inline-flex items-center gap-1.5 text-xs text-amber-800">
+                        <span className="h-3 w-3 animate-spin rounded-full border-2 border-amber-600 border-t-transparent" />
+                        Looking up with Gemini…
+                      </span>
+                    ) : categorySuggestionNote ? (
+                      <span className="text-xs text-stone-500">
+                        {categorySuggestionNote}
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      disabled={
+                        suggestingCategories ||
+                        saving ||
+                        (!title.trim() &&
+                          !description.trim() &&
+                          !ingredients.some((i) => i.name.trim()))
+                      }
+                      onClick={() =>
+                        void runCategoryLookup(
+                          {
+                            title: title.trim(),
+                            description: description.trim(),
+                            ingredients: ingredients
+                              .map((i) => i.name.trim())
+                              .filter(Boolean),
+                            source_url: sourceUrl.trim(),
+                            existing_categories: categories,
+                          },
+                          { forceApply: true },
+                        )
+                      }
+                      className="min-h-[32px] rounded-lg border border-amber-200 bg-amber-50 px-2.5 py-1 text-xs font-medium text-amber-900 transition-colors hover:bg-amber-100 disabled:opacity-50"
+                    >
+                      {suggestingCategories ? "Looking up…" : "Lookup with Gemini"}
+                    </button>
+                    {categories.length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          categoriesTouchedRef.current = true;
+                          setCategorySuggestionNote(null);
+                          setCategories([]);
+                        }}
+                        className="min-h-[32px] rounded-md px-2 py-1 text-xs font-medium text-stone-500 hover:bg-stone-200/70 hover:text-stone-800"
+                      >
+                        Clear
+                      </button>
+                    )}
+                  </div>
+                </div>
+
+                {categories.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {categories.map((cat) => (
+                      <span
+                        key={cat}
+                        className="inline-flex max-w-full items-center gap-1 rounded-full bg-amber-100 py-1 pr-1.5 pl-3 text-xs font-medium text-amber-900 ring-1 ring-amber-300/70"
+                      >
+                        <span className="truncate">{cat}</span>
+                        <button
+                          type="button"
+                          onClick={() => toggleCategory(cat)}
+                          aria-label={`Remove ${cat}`}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-amber-800 transition-colors hover:bg-amber-200 hover:text-amber-950"
+                        >
+                          ✕
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-stone-500">
+                    No categories selected yet.
+                  </p>
+                )}
+
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) toggleCategory(e.target.value);
+                    }}
+                    aria-label="Add meal or dish category"
+                    className="min-h-[40px] w-full cursor-pointer rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-700 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[36px] sm:py-1.5 sm:text-sm"
+                  >
+                    <option value="">+ Add meal / dish…</option>
+                    {unselectedMeals.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                    {unselectedCustom.length > 0 && (
+                      <optgroup label="Custom">
+                        {unselectedCustom.map((cat) => (
+                          <option key={cat} value={cat}>
+                            {cat}
+                          </option>
+                        ))}
+                      </optgroup>
+                    )}
+                  </select>
+
+                  <select
+                    value=""
+                    onChange={(e) => {
+                      if (e.target.value) toggleCategory(e.target.value);
+                    }}
+                    aria-label="Add region or cuisine category"
+                    className="min-h-[40px] w-full cursor-pointer rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-700 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[36px] sm:py-1.5 sm:text-sm"
+                  >
+                    <option value="">+ Add region / cuisine…</option>
+                    {unselectedRegions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input
+                    type="text"
+                    value={customCategoryInput}
+                    onChange={(e) => setCustomCategoryInput(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleAddCustomCategory();
+                      }
+                    }}
+                    placeholder="Or add a custom category…"
+                    aria-label="Add custom category"
+                    maxLength={50}
+                    className="min-w-0 flex-1 rounded-lg border border-stone-300 bg-white px-3 py-2 text-base text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:py-1.5 sm:text-sm"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleAddCustomCategory}
+                    disabled={!customCategoryInput.trim()}
+                    className="min-h-[40px] shrink-0 rounded-lg border border-stone-300 bg-white px-3.5 py-2 text-xs font-medium text-stone-700 transition-colors hover:border-amber-300 hover:bg-amber-50 hover:text-amber-900 disabled:opacity-50 sm:min-h-[34px] sm:py-1.5"
+                  >
+                    + Add
+                  </button>
+                </div>
+              </div>
+            );
+          })()}
 
           {/* Servings & Times */}
           <div className="grid grid-cols-3 gap-3">

@@ -28,7 +28,9 @@ import {
 } from "../types/mealPlan";
 import {
   formatMinutes,
+  isRegionCategory,
   matchesRecipeSearch,
+  sortRecipeCategories,
   type Recipe,
 } from "../types/recipe";
 
@@ -56,6 +58,8 @@ export default function MealPlanPage() {
   const [allRecipes, setAllRecipes] = useState<Recipe[]>([]);
   const [loadingRecipes, setLoadingRecipes] = useState(false);
   const [recipeFilter, setRecipeFilter] = useState("");
+  const [pickerMeal, setPickerMeal] = useState("");
+  const [pickerRegion, setPickerRegion] = useState("");
   const [savingRecipeId, setSavingRecipeId] = useState<number | null>(null);
   const [pickerError, setPickerError] = useState<string | null>(null);
   const pickerSearchRef = useRef<HTMLInputElement | null>(null);
@@ -185,6 +189,8 @@ export default function MealPlanPage() {
   const openRecipePickerForDay = (iso: string) => {
     setAddingForDate(iso);
     setRecipeFilter("");
+    setPickerMeal("");
+    setPickerRegion("");
     setPickerError(null);
     if (allRecipes.length === 0) {
       setLoadingRecipes(true);
@@ -306,9 +312,30 @@ export default function MealPlanPage() {
     }
   }
 
-  const filteredRecipes = recipeFilter.trim()
-    ? allRecipes.filter((r) => matchesRecipeSearch(r, recipeFilter))
-    : allRecipes;
+  const pickerAllCategories = sortRecipeCategories(
+    allRecipes.flatMap((r) => r.categories ?? []),
+  );
+  const pickerMeals = pickerAllCategories.filter((c) => !isRegionCategory(c));
+  const pickerRegions = pickerAllCategories.filter((c) => isRegionCategory(c));
+
+  const filteredRecipes = allRecipes.filter((r) => {
+    if (pickerMeal) {
+      const target = pickerMeal.toLowerCase();
+      if (!(r.categories ?? []).some((c) => c.toLowerCase() === target)) {
+        return false;
+      }
+    }
+    if (pickerRegion) {
+      const target = pickerRegion.toLowerCase();
+      if (!(r.categories ?? []).some((c) => c.toLowerCase() === target)) {
+        return false;
+      }
+    }
+    if (recipeFilter.trim() && !matchesRecipeSearch(r, recipeFilter)) {
+      return false;
+    }
+    return true;
+  });
 
   const pickingDay = addingForDate ? formatDayLabel(addingForDate) : null;
   const pickingDayEntries = addingForDate
@@ -804,17 +831,61 @@ export default function MealPlanPage() {
           }
         >
           {/* Sticky search bar */}
-          <div className="shrink-0 border-b border-stone-100 bg-white px-4 py-3 sm:px-6">
+          <div className="shrink-0 space-y-2 border-b border-stone-100 bg-white px-4 py-3 sm:px-6">
             <input
               ref={pickerSearchRef}
               type="search"
-              placeholder="Search by title or ingredient…"
+              placeholder="Search by title, ingredient, or category…"
               value={recipeFilter}
               onChange={(e) => setRecipeFilter(e.target.value)}
               className="min-h-[44px] w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2 text-base text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:bg-white focus:outline-none sm:text-sm"
             />
+            {(pickerMeals.length > 0 || pickerRegions.length > 0) && (
+              <div className="grid grid-cols-2 gap-2">
+                {pickerMeals.length > 0 && (
+                  <select
+                    value={pickerMeal}
+                    onChange={(e) => setPickerMeal(e.target.value)}
+                    aria-label="Filter recipes by meal or dish"
+                    className={[
+                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none sm:min-h-[36px] sm:text-xs",
+                      pickerMeal
+                        ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
+                        : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
+                    ].join(" ")}
+                  >
+                    <option value="">All meals</option>
+                    {pickerMeals.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
+                {pickerRegions.length > 0 && (
+                  <select
+                    value={pickerRegion}
+                    onChange={(e) => setPickerRegion(e.target.value)}
+                    aria-label="Filter recipes by region or cuisine"
+                    className={[
+                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none sm:min-h-[36px] sm:text-xs",
+                      pickerRegion
+                        ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
+                        : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
+                    ].join(" ")}
+                  >
+                    <option value="">All regions</option>
+                    {pickerRegions.map((cat) => (
+                      <option key={cat} value={cat}>
+                        {cat}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
             {pickerError && (
-              <p className="mt-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
                 {pickerError}
               </p>
             )}
@@ -845,9 +916,18 @@ export default function MealPlanPage() {
                     </Link>
                     .
                   </>
-                ) : (
-                  `No recipes matching "${recipeFilter}".`
-                )}
+                ) : (() => {
+                  const label = [pickerRegion, pickerMeal]
+                    .filter(Boolean)
+                    .join(" · ");
+                  if (recipeFilter.trim() && label) {
+                    return `No ${label} recipes matching "${recipeFilter.trim()}".`;
+                  }
+                  if (label) {
+                    return `No ${label} recipes found.`;
+                  }
+                  return `No recipes matching "${recipeFilter.trim()}".`;
+                })()}
               </p>
             ) : (
               <div className="space-y-2">
@@ -885,9 +965,18 @@ export default function MealPlanPage() {
                           <span className="line-clamp-2 text-sm leading-snug font-medium text-stone-900">
                             {recipe.title}
                           </span>
-                          {totalMinutes > 0 && (
-                            <span className="mt-0.5 block text-xs text-stone-500">
-                              {formatMinutes(totalMinutes)}
+                          {(totalMinutes > 0 ||
+                            (recipe.categories &&
+                              recipe.categories.length > 0)) && (
+                            <span className="mt-0.5 block truncate text-xs text-stone-500">
+                              {[
+                                totalMinutes > 0
+                                  ? formatMinutes(totalMinutes)
+                                  : "",
+                                ...(recipe.categories ?? []),
+                              ]
+                                .filter(Boolean)
+                                .join(" · ")}
                             </span>
                           )}
                         </div>

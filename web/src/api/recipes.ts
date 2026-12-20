@@ -7,11 +7,15 @@ import {
   saveCachedRecipe,
   saveCachedRecipesSummary,
 } from "../offline/store";
-import type {
-  ImportedIngredient,
-  ImportedRecipe,
-  Recipe,
-  SaveRecipePayload,
+import {
+  DEFAULT_MEAL_CATEGORIES,
+  DEFAULT_RECIPE_CATEGORIES,
+  DEFAULT_REGION_CATEGORIES,
+  sortRecipeCategories,
+  type ImportedIngredient,
+  type ImportedRecipe,
+  type Recipe,
+  type SaveRecipePayload,
 } from "../types/recipe";
 
 export class ApiError extends Error {
@@ -52,6 +56,64 @@ async function parseJsonOrThrow<T>(res: Response): Promise<T> {
   }
 
   return data as T;
+}
+
+export type RecipeCategoriesResponse = {
+  defaults: string[];
+  meal_categories: string[];
+  region_categories: string[];
+  categories: string[];
+};
+
+export type SuggestCategoriesInput = {
+  title: string;
+  description?: string;
+  ingredients?: string[];
+  source_url?: string;
+  existing_categories?: string[];
+};
+
+export type SuggestCategoriesResponse = {
+  categories: string[];
+  source: "gemini" | "heuristic";
+  model_used?: string;
+};
+
+export async function suggestRecipeCategories(
+  input: SuggestCategoriesInput,
+): Promise<SuggestCategoriesResponse> {
+  const res = await apiFetch(
+    "/api/recipes/suggest-categories",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input),
+    },
+    { timeoutMs: 25_000, allow502AppError: true, bypassCircuitBreaker: true },
+  );
+  return parseJsonOrThrow<SuggestCategoriesResponse>(res);
+}
+
+export async function listRecipeCategories(): Promise<RecipeCategoriesResponse> {
+  try {
+    const res = await apiFetch("/api/recipes/categories");
+    return await parseJsonOrThrow<RecipeCategoriesResponse>(res);
+  } catch (err) {
+    if (isOfflineError(err)) {
+      const cached = await getCachedRecipes();
+      const custom = cached.flatMap((r) => r.categories ?? []);
+      return {
+        defaults: [...DEFAULT_RECIPE_CATEGORIES],
+        meal_categories: [...DEFAULT_MEAL_CATEGORIES],
+        region_categories: [...DEFAULT_REGION_CATEGORIES],
+        categories: sortRecipeCategories([
+          ...DEFAULT_RECIPE_CATEGORIES,
+          ...custom,
+        ]),
+      };
+    }
+    throw err;
+  }
 }
 
 export async function listRecipes(): Promise<Recipe[]> {
