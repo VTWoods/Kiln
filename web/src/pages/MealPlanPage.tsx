@@ -312,13 +312,86 @@ export default function MealPlanPage() {
     }
   }
 
-  const pickerAllCategories = sortRecipeCategories(
-    allRecipes.flatMap((r) => r.categories ?? []),
-  );
-  const pickerMeals = pickerAllCategories.filter((c) => !isRegionCategory(c));
-  const pickerRegions = pickerAllCategories.filter((c) => isRegionCategory(c));
+  const pickerSearchMatched = recipeFilter.trim()
+    ? allRecipes.filter((r) => matchesRecipeSearch(r, recipeFilter))
+    : allRecipes;
 
-  const filteredRecipes = allRecipes.filter((r) => {
+  const pickerHasMeals = allRecipes.some((r) =>
+    (r.categories ?? []).some((c) => !isRegionCategory(c)),
+  );
+  const pickerHasRegions = allRecipes.some((r) =>
+    (r.categories ?? []).some((c) => isRegionCategory(c)),
+  );
+
+  const pickerMealPool = pickerRegion
+    ? pickerSearchMatched.filter((r) =>
+        (r.categories ?? []).some(
+          (c) => c.toLowerCase() === pickerRegion.toLowerCase(),
+        ),
+      )
+    : pickerSearchMatched;
+
+  const pickerRegionPool = pickerMeal
+    ? pickerSearchMatched.filter((r) =>
+        (r.categories ?? []).some(
+          (c) => c.toLowerCase() === pickerMeal.toLowerCase(),
+        ),
+      )
+    : pickerSearchMatched;
+
+  const pickerMealCounts = new Map<string, { label: string; count: number }>();
+  for (const r of pickerMealPool) {
+    const seen = new Set<string>();
+    for (const c of r.categories ?? []) {
+      if (isRegionCategory(c)) continue;
+      const key = c.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const existing = pickerMealCounts.get(key);
+      if (existing) existing.count += 1;
+      else pickerMealCounts.set(key, { label: c, count: 1 });
+    }
+  }
+  if (pickerMeal && !pickerMealCounts.has(pickerMeal.toLowerCase())) {
+    pickerMealCounts.set(pickerMeal.toLowerCase(), {
+      label: pickerMeal,
+      count: 0,
+    });
+  }
+  const pickerMeals = sortRecipeCategories(
+    [...pickerMealCounts.values()].map((x) => x.label),
+  ).map((label) => ({
+    label,
+    count: pickerMealCounts.get(label.toLowerCase())?.count ?? 0,
+  }));
+
+  const pickerRegionCounts = new Map<string, { label: string; count: number }>();
+  for (const r of pickerRegionPool) {
+    const seen = new Set<string>();
+    for (const c of r.categories ?? []) {
+      if (!isRegionCategory(c)) continue;
+      const key = c.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const existing = pickerRegionCounts.get(key);
+      if (existing) existing.count += 1;
+      else pickerRegionCounts.set(key, { label: c, count: 1 });
+    }
+  }
+  if (pickerRegion && !pickerRegionCounts.has(pickerRegion.toLowerCase())) {
+    pickerRegionCounts.set(pickerRegion.toLowerCase(), {
+      label: pickerRegion,
+      count: 0,
+    });
+  }
+  const pickerRegions = sortRecipeCategories(
+    [...pickerRegionCounts.values()].map((x) => x.label),
+  ).map((label) => ({
+    label,
+    count: pickerRegionCounts.get(label.toLowerCase())?.count ?? 0,
+  }));
+
+  const filteredRecipes = pickerSearchMatched.filter((r) => {
     if (pickerMeal) {
       const target = pickerMeal.toLowerCase();
       if (!(r.categories ?? []).some((c) => c.toLowerCase() === target)) {
@@ -330,9 +403,6 @@ export default function MealPlanPage() {
       if (!(r.categories ?? []).some((c) => c.toLowerCase() === target)) {
         return false;
       }
-    }
-    if (recipeFilter.trim() && !matchesRecipeSearch(r, recipeFilter)) {
-      return false;
     }
     return true;
   });
@@ -840,44 +910,54 @@ export default function MealPlanPage() {
               onChange={(e) => setRecipeFilter(e.target.value)}
               className="min-h-[44px] w-full rounded-xl border border-stone-300 bg-stone-50 px-3.5 py-2 text-base text-stone-900 placeholder:text-stone-400 focus:border-amber-500 focus:bg-white focus:outline-none sm:text-sm"
             />
-            {(pickerMeals.length > 0 || pickerRegions.length > 0) && (
+            {(pickerHasMeals || pickerHasRegions) && (
               <div className="grid grid-cols-2 gap-2">
-                {pickerMeals.length > 0 && (
+                {pickerHasMeals && (
                   <select
                     value={pickerMeal}
                     onChange={(e) => setPickerMeal(e.target.value)}
+                    disabled={pickerMeals.length === 0 && !pickerMeal}
                     aria-label="Filter recipes by meal or dish"
                     className={[
-                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none sm:min-h-[36px] sm:text-xs",
+                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px] sm:text-xs",
                       pickerMeal
                         ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
                         : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
                     ].join(" ")}
                   >
-                    <option value="">All meals</option>
-                    {pickerMeals.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
+                    <option value="">
+                      {pickerRegion || recipeFilter.trim()
+                        ? `All meals (${pickerMealPool.length})`
+                        : "All meals"}
+                    </option>
+                    {pickerMeals.map((opt) => (
+                      <option key={opt.label} value={opt.label}>
+                        {opt.label} ({opt.count})
                       </option>
                     ))}
                   </select>
                 )}
-                {pickerRegions.length > 0 && (
+                {pickerHasRegions && (
                   <select
                     value={pickerRegion}
                     onChange={(e) => setPickerRegion(e.target.value)}
+                    disabled={pickerRegions.length === 0 && !pickerRegion}
                     aria-label="Filter recipes by region or cuisine"
                     className={[
-                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none sm:min-h-[36px] sm:text-xs",
+                      "min-h-[40px] min-w-0 w-full cursor-pointer rounded-xl border px-3 py-1.5 text-base transition-colors focus:border-amber-500 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[36px] sm:text-xs",
                       pickerRegion
                         ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
                         : "border-stone-200 bg-stone-50 text-stone-700 hover:border-stone-300",
                     ].join(" ")}
                   >
-                    <option value="">All regions</option>
-                    {pickerRegions.map((cat) => (
-                      <option key={cat} value={cat}>
-                        {cat}
+                    <option value="">
+                      {pickerMeal || recipeFilter.trim()
+                        ? `All regions (${pickerRegionPool.length})`
+                        : "All regions"}
+                    </option>
+                    {pickerRegions.map((opt) => (
+                      <option key={opt.label} value={opt.label}>
+                        {opt.label} ({opt.count})
                       </option>
                     ))}
                   </select>

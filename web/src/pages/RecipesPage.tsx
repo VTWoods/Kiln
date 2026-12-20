@@ -215,30 +215,104 @@ export default function RecipesPage() {
     }
   };
 
-  const { mealOptions, regionOptions, uncategorizedCount } = useMemo(() => {
-    const mealCounts = new Map<string, { label: string; count: number }>();
-    const regionCounts = new Map<string, { label: string; count: number }>();
-    let uncategorized = 0;
+  const hasAnyMealCategories = useMemo(
+    () =>
+      recipes.some(
+        (r) =>
+          (r.categories ?? []).length === 0 ||
+          (r.categories ?? []).some((c) => !isRegionCategory(c)),
+      ),
+    [recipes],
+  );
 
-    for (const recipe of recipes) {
+  const hasAnyRegionCategories = useMemo(
+    () =>
+      recipes.some((r) => (r.categories ?? []).some((c) => isRegionCategory(c))),
+    [recipes],
+  );
+
+  const searchMatchedRecipes = useMemo(() => {
+    if (!searchQuery.trim()) return recipes;
+    return recipes.filter((recipe) => matchesRecipeSearch(recipe, searchQuery));
+  }, [recipes, searchQuery]);
+
+  // Cross-filtered ("faceted") counts:
+  // - Meal dropdown counts reflect active region + search
+  // - Region dropdown counts reflect active meal + search
+  const {
+    mealOptions,
+    regionOptions,
+    uncategorizedCount,
+    mealPoolCount,
+    regionPoolCount,
+  } = useMemo(() => {
+    const mealPool = selectedRegion
+      ? searchMatchedRecipes.filter((r) =>
+          (r.categories ?? []).some(
+            (c) => c.toLowerCase() === selectedRegion.toLowerCase(),
+          ),
+        )
+      : searchMatchedRecipes;
+
+    const regionPool =
+      selectedMeal === UNCATEGORIZED_FILTER
+        ? searchMatchedRecipes.filter((r) => (r.categories ?? []).length === 0)
+        : selectedMeal
+          ? searchMatchedRecipes.filter((r) =>
+              (r.categories ?? []).some(
+                (c) => c.toLowerCase() === selectedMeal.toLowerCase(),
+              ),
+            )
+          : searchMatchedRecipes;
+
+    const mealCounts = new Map<string, { label: string; count: number }>();
+    let uncategorized = 0;
+    for (const recipe of mealPool) {
       const cats = recipe.categories ?? [];
       if (cats.length === 0) {
         uncategorized += 1;
         continue;
       }
-      const seenOnRecipe = new Set<string>();
+      const seen = new Set<string>();
       for (const raw of cats) {
+        if (isRegionCategory(raw)) continue;
         const key = raw.toLowerCase();
-        if (seenOnRecipe.has(key)) continue;
-        seenOnRecipe.add(key);
-        const targetMap = isRegionCategory(raw) ? regionCounts : mealCounts;
-        const existing = targetMap.get(key);
-        if (existing) {
-          existing.count += 1;
-        } else {
-          targetMap.set(key, { label: raw, count: 1 });
-        }
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const existing = mealCounts.get(key);
+        if (existing) existing.count += 1;
+        else mealCounts.set(key, { label: raw, count: 1 });
       }
+    }
+    if (
+      selectedMeal &&
+      selectedMeal !== UNCATEGORIZED_FILTER &&
+      !mealCounts.has(selectedMeal.toLowerCase())
+    ) {
+      mealCounts.set(selectedMeal.toLowerCase(), {
+        label: selectedMeal,
+        count: 0,
+      });
+    }
+
+    const regionCounts = new Map<string, { label: string; count: number }>();
+    for (const recipe of regionPool) {
+      const seen = new Set<string>();
+      for (const raw of recipe.categories ?? []) {
+        if (!isRegionCategory(raw)) continue;
+        const key = raw.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const existing = regionCounts.get(key);
+        if (existing) existing.count += 1;
+        else regionCounts.set(key, { label: raw, count: 1 });
+      }
+    }
+    if (selectedRegion && !regionCounts.has(selectedRegion.toLowerCase())) {
+      regionCounts.set(selectedRegion.toLowerCase(), {
+        label: selectedRegion,
+        count: 0,
+      });
     }
 
     const meals = sortRecipeCategories(
@@ -259,8 +333,10 @@ export default function RecipesPage() {
       mealOptions: meals,
       regionOptions: regions,
       uncategorizedCount: uncategorized,
+      mealPoolCount: mealPool.length,
+      regionPoolCount: regionPool.length,
     };
-  }, [recipes]);
+  }, [searchMatchedRecipes, selectedMeal, selectedRegion]);
 
   const activeMealLabel = useMemo(() => {
     if (!selectedMeal) return "";
@@ -282,7 +358,7 @@ export default function RecipesPage() {
   }, [selectedRegion, regionOptions]);
 
   const filteredRecipes = useMemo(() => {
-    let result = recipes;
+    let result = searchMatchedRecipes;
     if (selectedMeal === UNCATEGORIZED_FILTER) {
       result = result.filter((r) => (r.categories ?? []).length === 0);
     } else if (selectedMeal) {
@@ -297,17 +373,12 @@ export default function RecipesPage() {
         (r.categories ?? []).some((c) => c.toLowerCase() === targetKey),
       );
     }
-    if (searchQuery.trim()) {
-      result = result.filter((recipe) =>
-        matchesRecipeSearch(recipe, searchQuery),
-      );
-    }
     return result;
-  }, [recipes, selectedMeal, selectedRegion, searchQuery]);
+  }, [searchMatchedRecipes, selectedMeal, selectedRegion]);
 
   const trimmedQuery = searchQuery.trim();
   const hasCategoryFilter = Boolean(selectedMeal || selectedRegion);
-  const hasAnyCategories = mealOptions.length > 0 || regionOptions.length > 0;
+  const hasAnyCategories = hasAnyMealCategories || hasAnyRegionCategories;
 
   return (
     <section className="space-y-4 sm:space-y-6">
@@ -360,27 +431,43 @@ export default function RecipesPage() {
 
             {hasAnyCategories && (
               <div className="grid grid-cols-2 gap-2 sm:flex sm:shrink-0 sm:items-center">
-                {(mealOptions.length > 0 || uncategorizedCount > 0) && (
+                {hasAnyMealCategories && (
                   <select
-                    value={activeMealLabel ? (selectedMeal === UNCATEGORIZED_FILTER ? UNCATEGORIZED_FILTER : activeMealLabel) : ""}
+                    value={
+                      activeMealLabel
+                        ? selectedMeal === UNCATEGORIZED_FILTER
+                          ? UNCATEGORIZED_FILTER
+                          : activeMealLabel
+                        : ""
+                    }
                     onChange={(e) =>
                       updateCategoryFilters({ meal: e.target.value })
                     }
+                    disabled={
+                      mealOptions.length === 0 &&
+                      uncategorizedCount === 0 &&
+                      !selectedMeal
+                    }
                     aria-label="Filter by meal or dish"
                     className={[
-                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
+                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
                       selectedMeal
                         ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
                         : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
                     ].join(" ")}
                   >
-                    <option value="">All meals</option>
+                    <option value="">
+                      {selectedRegion || trimmedQuery
+                        ? `All meals (${mealPoolCount})`
+                        : "All meals"}
+                    </option>
                     {mealOptions.map((opt) => (
                       <option key={opt.label} value={opt.label}>
                         {opt.label} ({opt.count})
                       </option>
                     ))}
-                    {uncategorizedCount > 0 && (
+                    {(uncategorizedCount > 0 ||
+                      selectedMeal === UNCATEGORIZED_FILTER) && (
                       <option value={UNCATEGORIZED_FILTER}>
                         Uncategorized ({uncategorizedCount})
                       </option>
@@ -388,21 +475,26 @@ export default function RecipesPage() {
                   </select>
                 )}
 
-                {regionOptions.length > 0 && (
+                {hasAnyRegionCategories && (
                   <select
                     value={activeRegionLabel}
                     onChange={(e) =>
                       updateCategoryFilters({ region: e.target.value })
                     }
+                    disabled={regionOptions.length === 0 && !selectedRegion}
                     aria-label="Filter by region or cuisine"
                     className={[
-                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
+                      "min-h-11 min-w-0 w-full cursor-pointer rounded-xl border px-3 py-2 text-base shadow-2xs transition-colors focus:border-amber-500 focus:ring-2 focus:ring-amber-200 focus:outline-none disabled:cursor-not-allowed disabled:opacity-50 sm:min-h-[38px] sm:w-44 sm:py-2 sm:text-sm",
                       selectedRegion
                         ? "border-amber-400 bg-amber-50/70 font-medium text-amber-900"
                         : "border-stone-200 bg-white text-stone-700 hover:border-stone-300",
                     ].join(" ")}
                   >
-                    <option value="">All regions</option>
+                    <option value="">
+                      {selectedMeal || trimmedQuery
+                        ? `All regions (${regionPoolCount})`
+                        : "All regions"}
+                    </option>
                     {regionOptions.map((opt) => (
                       <option key={opt.label} value={opt.label}>
                         {opt.label} ({opt.count})
