@@ -312,6 +312,54 @@ export function flushOutbox(): Promise<boolean> {
             await deleteCachedShoppingList(resolvedListId);
             await deleteOutboxOp(op.seq);
             flushedAny = true;
+          } else if (op.kind === "merge_lists") {
+            const resolvedTargetId = resolveListId(op.listId);
+            const resolvedSourceId = resolveListId(op.sourceListId);
+            if (!resolvedTargetId || !resolvedSourceId) {
+              await deleteOutboxOp(op.seq);
+              continue;
+            }
+            const res = await syncFetch(
+              `/api/shopping-lists/${resolvedTargetId}/merge`,
+              {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  source_list_id: resolvedSourceId,
+                  delete_source: op.deleteSource,
+                }),
+              },
+            );
+            if (res.status >= 500) {
+              throw new OfflineNetworkError(
+                `Server returned HTTP ${res.status}`,
+              );
+            }
+            const opItemIdMap = new Map<number, number>();
+            if (res.ok) {
+              const updated = (await res.json()) as ShoppingList;
+              await saveCachedShoppingList(updated);
+              if (op.deleteSource) {
+                await deleteCachedShoppingList(resolvedSourceId);
+              }
+              const serverItems = updated.items ?? [];
+              for (const temp of op.tempItems) {
+                const lower = temp.name.trim().toLowerCase();
+                const match = [...serverItems]
+                  .reverse()
+                  .find((it) => it.name.trim().toLowerCase() === lower);
+                if (match) {
+                  tempIdMap.set(temp.tempId, match.id);
+                  opItemIdMap.set(temp.tempId, match.id);
+                }
+              }
+            }
+            await remapOutboxItemIdsAndDeleteOp(
+              resolvedTargetId,
+              opItemIdMap,
+              op.seq,
+            );
+            flushedAny = true;
           }
         }
       }

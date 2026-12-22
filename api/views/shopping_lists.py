@@ -13,6 +13,7 @@ from api.services.aisle_categorizer import AISLES, DEFAULT_AISLE, normalize_aisl
 from api.services.shopping_list_merger import (
     ingredient_merge_key,
     merge_shopping_list_items,
+    merge_shopping_lists,
 )
 from api.views import iso_timestamp, parse_json_body, parse_positive_int
 
@@ -337,3 +338,49 @@ def shopping_list_clear_checked_view(
     sl.updated_at = timezone.now()
     sl.save(update_fields=["updated_at"])
     return JsonResponse(_serialize_list(sl, include_items=True), status=200)
+
+
+@csrf_exempt
+def shopping_list_merge_view(request: HttpRequest, list_id: str) -> JsonResponse:
+    if request.method != "POST":
+        return JsonResponse({"error": "method not allowed"}, status=405)
+
+    target_id, id_err = parse_positive_int(list_id, "shopping list id")
+    if id_err is not None or target_id is None:
+        return id_err or JsonResponse({"error": "invalid shopping list id"}, status=400)
+
+    data, err_resp = parse_json_body(request)
+    if err_resp is not None or data is None:
+        return err_resp or JsonResponse({"error": "invalid request body"}, status=400)
+
+    raw_source = data.get("source_list_id")
+    if raw_source is None or isinstance(raw_source, bool):
+        return JsonResponse({"error": "invalid source shopping list id"}, status=400)
+    source_id, src_err = parse_positive_int(str(raw_source), "source shopping list id")
+    if src_err is not None or source_id is None:
+        return src_err or JsonResponse(
+            {"error": "invalid source shopping list id"}, status=400
+        )
+
+    if source_id == target_id:
+        return JsonResponse(
+            {"error": "cannot merge a shopping list into itself"}, status=400
+        )
+
+    raw_delete_source = data.get("delete_source", True)
+    delete_source = True if raw_delete_source is None else bool(raw_delete_source)
+
+    try:
+        target_list = ShoppingList.objects.get(pk=target_id)
+    except ShoppingList.DoesNotExist:
+        return JsonResponse({"error": "shopping list not found"}, status=404)
+
+    try:
+        source_list = ShoppingList.objects.get(pk=source_id)
+    except ShoppingList.DoesNotExist:
+        return JsonResponse({"error": "source shopping list not found"}, status=404)
+
+    merged = merge_shopping_lists(
+        target_list, source_list, delete_source=delete_source
+    )
+    return JsonResponse(_serialize_list(merged, include_items=True), status=200)

@@ -39,6 +39,10 @@ urlpatterns = [
         "api/shopping-lists/<str:list_id>/checked",
         shopping_lists.shopping_list_clear_checked_view,
     ),
+    path(
+        "api/shopping-lists/<str:list_id>/merge",
+        shopping_lists.shopping_list_merge_view,
+    ),
     # Pantry staples
     path("api/pantry-staples/toggle", pantry_staples.pantry_staple_toggle_view),
     path("api/pantry-staples", pantry_staples.pantry_staples_collection_view),

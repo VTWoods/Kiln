@@ -8,6 +8,7 @@ import {
 } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import ManagePantryStaplesModal from "../components/ManagePantryStaplesModal";
+import MergeShoppingListModal from "../components/MergeShoppingListModal";
 import ModalSheet from "../components/ModalSheet";
 import {
   getCachedShoppingList,
@@ -70,6 +71,7 @@ export default function ShoppingListsPage() {
   const [addingItem, setAddingItem] = useState(false);
   const [groupMode, setGroupMode] = useState<"aisle" | "recipe">("aisle");
   const [showStaplesModal, setShowStaplesModal] = useState(false);
+  const [showMergeModal, setShowMergeModal] = useState(false);
   const [openMenuItemId, setOpenMenuItemId] = useState<number | null>(null);
   const [listMenuOpen, setListMenuOpen] = useState(false);
   const listMenuRef = useRef<HTMLDivElement | null>(null);
@@ -407,6 +409,41 @@ export default function ShoppingListsPage() {
     }
   };
 
+  const handleMergedLists = ({
+    mergedList,
+    sourceListId,
+    deleteSource,
+  }: {
+    mergedList: ShoppingList;
+    sourceListId: number;
+    deleteSource: boolean;
+  }) => {
+    clearAllCheckTimers();
+    shouldPromptCompleteRef.current = null;
+    setCompletePromptList(null);
+    setOpenMenuItemId(null);
+    setListMenuOpen(false);
+    setShowMergeModal(false);
+    setCollapsedGroups(new Set(["checked"]));
+    setActiveList(mergedList);
+    setLists((prev) =>
+      prev
+        .filter((l) => !(deleteSource && l.id === sourceListId))
+        .map((l) =>
+          l.id === mergedList.id
+            ? {
+                ...l,
+                name: mergedList.name,
+                item_count: mergedList.item_count,
+                checked_count: mergedList.checked_count,
+                updated_at: mergedList.updated_at,
+              }
+            : l,
+        ),
+    );
+    setSearchParams({ list: String(mergedList.id) }, { replace: true });
+  };
+
   const handleAddManualItem = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeList || !itemName.trim()) return;
@@ -622,6 +659,9 @@ export default function ShoppingListsPage() {
   };
 
   const items = activeList?.items ?? [];
+  const otherLists = activeList
+    ? lists.filter((l) => l.id !== activeList.id)
+    : [];
   const remainingCount = items.filter((i) => !i.checked).length;
   const totalCheckedCount = items.length - remainingCount;
   // Keep recently checked items in place during their 3s gray-out + fade transition
@@ -945,7 +985,7 @@ export default function ShoppingListsPage() {
                     </p>
                   </div>
 
-                  <div className="flex shrink-0 items-center justify-between gap-2 sm:justify-end">
+                  <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 sm:justify-end">
                     <div
                       className="inline-flex rounded-lg border border-stone-200 bg-stone-50 p-0.5 text-xs"
                       role="group"
@@ -977,7 +1017,42 @@ export default function ShoppingListsPage() {
                       </button>
                     </div>
 
-                    <div className="relative shrink-0" ref={listMenuRef}>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      <button
+                        type="button"
+                        disabled={otherLists.length === 0}
+                        onClick={() => {
+                          setOpenMenuItemId(null);
+                          setListMenuOpen(false);
+                          setShowMergeModal(true);
+                        }}
+                        aria-label={`Merge ${activeList.name} with another list`}
+                        title={
+                          otherLists.length === 0
+                            ? "Create another list to merge"
+                            : "Merge with another list"
+                        }
+                        className="inline-flex min-h-[40px] items-center gap-1.5 rounded-lg border border-stone-200 bg-white px-2.5 py-2 text-xs font-medium text-stone-700 transition-colors hover:bg-stone-50 hover:text-stone-900 active:bg-stone-100 disabled:cursor-not-allowed disabled:opacity-45 sm:px-3 sm:text-sm"
+                      >
+                        <svg
+                          viewBox="0 0 16 16"
+                          fill="none"
+                          aria-hidden="true"
+                          className="h-3.5 w-3.5 shrink-0"
+                          stroke="currentColor"
+                          strokeWidth="1.75"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                        >
+                          <path d="M4 2.5C4 6 8 6 8 9" />
+                          <path d="M12 2.5C12 6 8 6 8 9" />
+                          <path d="M8 9v4.5" />
+                          <path d="M5.75 11.25 8 13.5l2.25-2.25" />
+                        </svg>
+                        Merge
+                      </button>
+
+                      <div className="relative shrink-0" ref={listMenuRef}>
                       <button
                         type="button"
                         onClick={() => {
@@ -1028,6 +1103,7 @@ export default function ShoppingListsPage() {
                           </button>
                         </div>
                       )}
+                      </div>
                     </div>
                   </div>
                 </div>
@@ -1317,6 +1393,14 @@ export default function ShoppingListsPage() {
       )}
       {showStaplesModal && (
         <ManagePantryStaplesModal onClose={() => setShowStaplesModal(false)} />
+      )}
+      {showMergeModal && activeList && otherLists.length > 0 && (
+        <MergeShoppingListModal
+          currentList={activeList}
+          otherLists={otherLists}
+          onClose={() => setShowMergeModal(false)}
+          onMerged={handleMergedLists}
+        />
       )}
       {completePromptList && (
         <ModalSheet

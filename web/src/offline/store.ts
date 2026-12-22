@@ -52,6 +52,15 @@ export type OutboxOp =
       kind: "delete_list";
       listId: number;
       createdAt: string;
+    }
+  | {
+      seq?: number;
+      kind: "merge_lists";
+      listId: number;
+      sourceListId: number;
+      deleteSource: boolean;
+      tempItems: { tempId: number; name: string }[];
+      createdAt: string;
     };
 
 interface KilnOfflineDB extends DBSchema {
@@ -416,11 +425,42 @@ export async function deleteOutboxOpsForList(listId: number): Promise<void> {
   await withDb(async (db) => {
     const tx = db.transaction("outbox", "readwrite");
     const all = await tx.store.getAll();
+    const cascadeTempSourceIds = new Set<number>();
+    const preservedDeleteSourceIds: number[] = [];
+
     for (const op of all) {
       if (op.listId === listId && op.seq !== undefined) {
+        if (op.kind === "merge_lists" && op.deleteSource) {
+          if (op.sourceListId < 0) {
+            cascadeTempSourceIds.add(op.sourceListId);
+          } else {
+            preservedDeleteSourceIds.push(op.sourceListId);
+          }
+        }
         await tx.store.delete(op.seq);
       }
     }
+
+    if (cascadeTempSourceIds.size > 0) {
+      for (const op of all) {
+        if (
+          op.seq !== undefined &&
+          cascadeTempSourceIds.has(op.listId) &&
+          op.listId !== listId
+        ) {
+          await tx.store.delete(op.seq);
+        }
+      }
+    }
+
+    for (const srcId of preservedDeleteSourceIds) {
+      await tx.store.add({
+        kind: "delete_list",
+        listId: srcId,
+        createdAt: new Date().toISOString(),
+      });
+    }
+
     await tx.done;
   });
 }
@@ -436,11 +476,24 @@ export async function remapOutboxListIdAndDeleteOp(
     const all = await tx.store.getAll();
     let hasRemainingForList = false;
     for (const op of all) {
+      let updatedOp: OutboxOp = op;
+      let changed = false;
       if (op.listId === oldListId) {
-        await tx.store.put({ ...op, listId: newListId });
+        updatedOp = { ...updatedOp, listId: newListId };
+        changed = true;
         hasRemainingForList = true;
       } else if (op.listId === newListId) {
         hasRemainingForList = true;
+      }
+      if (
+        updatedOp.kind === "merge_lists" &&
+        updatedOp.sourceListId === oldListId
+      ) {
+        updatedOp = { ...updatedOp, sourceListId: newListId };
+        changed = true;
+      }
+      if (changed) {
+        await tx.store.put(updatedOp);
       }
     }
     await tx.done;

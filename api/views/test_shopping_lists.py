@@ -212,3 +212,106 @@ class ShoppingListsViewTests(TestCase):
         self.assertEqual(rename_ok.status_code, 200)
         self.assertEqual(rename_ok.json()["name"], "Den Meeting 1 - Craft Night")
         self.assertEqual(rename_ok.json()["item_count"], 4)
+
+    def test_merge_shopping_lists_endpoint_and_validation(self) -> None:
+        r1 = Recipe.objects.create(title="Tacos")
+        r2 = Recipe.objects.create(title="Chili")
+
+        target_id = self.client.post(
+            "/api/shopping-lists",
+            data=json.dumps(
+                {
+                    "name": "Main List",
+                    "items": [
+                        {"quantity": "1", "unit": "lb", "name": "beef", "recipe_id": r1.id},
+                        {"quantity": "1", "unit": "", "name": "lettuce"},
+                    ],
+                }
+            ),
+            content_type="application/json",
+        ).json()["id"]
+
+        source_id = self.client.post(
+            "/api/shopping-lists",
+            data=json.dumps(
+                {
+                    "name": "Extra List",
+                    "items": [
+                        {"quantity": "2", "unit": "pound", "name": "beef", "recipe_id": r2.id},
+                        {"quantity": "2", "unit": "", "name": "limes"},
+                    ],
+                }
+            ),
+            content_type="application/json",
+        ).json()["id"]
+
+        # Method validation
+        self.assertEqual(
+            self.client.get(f"/api/shopping-lists/{target_id}/merge").status_code, 405
+        )
+        # Self-merge rejected
+        self.assertEqual(
+            self.client.post(
+                f"/api/shopping-lists/{target_id}/merge",
+                data=json.dumps({"source_list_id": target_id}),
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        # Missing/invalid source rejected
+        self.assertEqual(
+            self.client.post(
+                f"/api/shopping-lists/{target_id}/merge",
+                data=json.dumps({"source_list_id": True}),
+                content_type="application/json",
+            ).status_code,
+            400,
+        )
+        # Nonexistent source/target rejected
+        self.assertEqual(
+            self.client.post(
+                f"/api/shopping-lists/{target_id}/merge",
+                data=json.dumps({"source_list_id": 99999}),
+                content_type="application/json",
+            ).status_code,
+            404,
+        )
+        self.assertEqual(
+            self.client.post(
+                "/api/shopping-lists/99999/merge",
+                data=json.dumps({"source_list_id": source_id}),
+                content_type="application/json",
+            ).status_code,
+            404,
+        )
+
+        # Merge keeping source list first
+        keep_res = self.client.post(
+            f"/api/shopping-lists/{target_id}/merge",
+            data=json.dumps({"source_list_id": source_id, "delete_source": False}),
+            content_type="application/json",
+        )
+        self.assertEqual(keep_res.status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/api/shopping-lists/{source_id}").status_code, 200
+        )
+        by_name = {it["name"]: it for it in keep_res.json()["items"]}
+        self.assertEqual(by_name["beef"]["quantity"], "3")
+        self.assertEqual(
+            by_name["beef"]["recipes"],
+            [{"id": r1.id, "title": "Tacos"}, {"id": r2.id, "title": "Chili"}],
+        )
+        self.assertIn("limes", by_name)
+        self.assertIn("lettuce", by_name)
+
+        # Merge with default delete_source=True deletes source list
+        del_res = self.client.post(
+            f"/api/shopping-lists/{target_id}/merge",
+            data=json.dumps({"source_list_id": source_id}),
+            content_type="application/json",
+        )
+        self.assertEqual(del_res.status_code, 200)
+        self.assertEqual(
+            self.client.get(f"/api/shopping-lists/{source_id}").status_code, 404
+        )
+        self.assertEqual(len(self.client.get("/api/shopping-lists").json()), 1)

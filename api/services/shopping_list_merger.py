@@ -238,3 +238,91 @@ def merge_shopping_list_items(
 
         shopping_list.updated_at = timezone.now()
         shopping_list.save(update_fields=["updated_at"])
+
+
+def merge_shopping_lists(
+    target_list: ShoppingList,
+    source_list: ShoppingList,
+    *,
+    delete_source: bool = True,
+) -> ShoppingList:
+    """Merge all items from source_list into target_list.
+
+    - Unchecked items from source_list are merged into target_list's unchecked items
+      using unit-aware deduplication, preserving aisles and all contributing recipes.
+    - Checked items from source_list are copied to target_list as checked items so
+      nothing is lost if source_list is deleted.
+    - Optionally deletes source_list inside the same atomic transaction.
+    """
+    if target_list.id == source_list.id:
+        raise ValueError("cannot merge a shopping list into itself")
+
+    with transaction.atomic():
+        source_items = list(
+            ShoppingListItem.objects.filter(shopping_list=source_list)
+            .select_related("recipe")
+            .prefetch_related("recipes")
+            .order_by("id")
+        )
+
+        raw_unchecked: list[dict[str, Any]] = []
+        checked_source: list[tuple[ShoppingListItem, list[int]]] = []
+
+        for it in source_items:
+            recipe_ids = [
+                r.id for r in sorted(it.recipes.all(), key=lambda rec: rec.id)
+            ]
+            if it.recipe_id is not None and it.recipe_id not in recipe_ids:
+                recipe_ids.append(it.recipe_id)
+
+            if it.checked:
+                checked_source.append((it, recipe_ids))
+            else:
+                raw_unchecked.append(
+                    {
+                        "name": it.name,
+                        "quantity": it.quantity,
+                        "unit": it.unit,
+                        "aisle": it.aisle,
+                        "recipe_ids": recipe_ids,
+                    }
+                )
+
+        if raw_unchecked:
+            merge_shopping_list_items(target_list, raw_unchecked)
+
+        if checked_source:
+            copied_checked: list[ShoppingListItem] = []
+            copied_recipe_ids: list[list[int]] = []
+            for src_item, rids in checked_source:
+                copied_checked.append(
+                    ShoppingListItem(
+                        shopping_list=target_list,
+                        name=src_item.name,
+                        quantity=src_item.quantity,
+                        unit=src_item.unit,
+                        aisle=src_item.aisle,
+                        checked=True,
+                        recipe_id=rids[0] if rids else None,
+                    )
+                )
+                copied_recipe_ids.append(rids)
+
+            ShoppingListItem.objects.bulk_create(copied_checked)
+            Through = ShoppingListItem.recipes.through
+            through_links = [
+                Through(shoppinglistitem_id=item_obj.id, recipe_id=rid)
+                for item_obj, rids in zip(copied_checked, copied_recipe_ids)
+                for rid in rids
+            ]
+            if through_links:
+                Through.objects.bulk_create(through_links, ignore_conflicts=True)
+
+        target_list.updated_at = timezone.now()
+        target_list.save(update_fields=["updated_at"])
+
+        if delete_source:
+            source_list.delete()
+
+    target_list.refresh_from_db()
+    return target_list

@@ -3,7 +3,10 @@ from __future__ import annotations
 from django.test import TestCase
 
 from api.models import Recipe, ShoppingList, ShoppingListItem
-from api.services.shopping_list_merger import merge_shopping_list_items
+from api.services.shopping_list_merger import (
+    merge_shopping_list_items,
+    merge_shopping_lists,
+)
 
 
 class ShoppingListMergerTests(TestCase):
@@ -107,3 +110,80 @@ class ShoppingListMergerTests(TestCase):
         self.assertEqual(items["carrots"], ("10-12", ""))
         self.assertEqual(items["bay leaf"], ("3", ""))
         self.assertEqual(len(items), 2)
+
+    def test_merge_shopping_lists_combines_items_preserves_checked_and_deletes_source(
+        self,
+    ) -> None:
+        target = ShoppingList.objects.create(name="Weekly")
+        source = ShoppingList.objects.create(name="Weekend")
+        r1 = Recipe.objects.create(title="Pasta")
+        r2 = Recipe.objects.create(title="Stir Fry")
+
+        merge_shopping_list_items(
+            target,
+            [
+                {"quantity": "2", "unit": "clove", "name": "garlic", "recipe_id": r1.id},
+                {"quantity": "1", "unit": "lb", "name": "chicken", "recipe_id": r1.id},
+            ],
+        )
+        merge_shopping_list_items(
+            source,
+            [
+                {"quantity": "3", "unit": "cloves", "name": "Garlic", "recipe_id": r2.id},
+                {
+                    "quantity": "1",
+                    "unit": "roll",
+                    "name": "paracord",
+                    "aisle": "Crafts & Office",
+                },
+            ],
+        )
+        checked_src = ShoppingListItem.objects.create(
+            shopping_list=source,
+            name="olive oil",
+            quantity="1",
+            unit="bottle",
+            aisle="Condiments & Oils",
+            checked=True,
+            recipe=r2,
+        )
+        checked_src.recipes.add(r2)
+
+        merged = merge_shopping_lists(target, source, delete_source=True)
+        self.assertEqual(merged.id, target.id)
+        self.assertFalse(ShoppingList.objects.filter(pk=source.id).exists())
+
+        unchecked = {
+            it.name.lower(): it
+            for it in ShoppingListItem.objects.filter(
+                shopping_list=target, checked=False
+            ).prefetch_related("recipes")
+        }
+        self.assertEqual(set(unchecked.keys()), {"garlic", "chicken", "paracord"})
+        self.assertEqual((unchecked["garlic"].quantity, unchecked["garlic"].unit), ("5", "clove"))
+        self.assertEqual(
+            {r.id for r in unchecked["garlic"].recipes.all()}, {r1.id, r2.id}
+        )
+        self.assertEqual(unchecked["paracord"].aisle, "Crafts & Office")
+
+        checked = list(
+            ShoppingListItem.objects.filter(
+                shopping_list=target, checked=True
+            ).prefetch_related("recipes")
+        )
+        self.assertEqual(len(checked), 1)
+        self.assertEqual(checked[0].name, "olive oil")
+        self.assertEqual({r.id for r in checked[0].recipes.all()}, {r2.id})
+
+    def test_merge_shopping_lists_keep_source_and_reject_self_merge(self) -> None:
+        target = ShoppingList.objects.create(name="List A")
+        source = ShoppingList.objects.create(name="List B")
+        merge_shopping_list_items(source, [{"quantity": "2", "unit": "", "name": "apples"}])
+
+        merge_shopping_lists(target, source, delete_source=False)
+        self.assertTrue(ShoppingList.objects.filter(pk=source.id).exists())
+        self.assertEqual(source.items.count(), 1)
+        self.assertEqual(target.items.count(), 1)
+
+        with self.assertRaises(ValueError):
+            merge_shopping_lists(target, target)

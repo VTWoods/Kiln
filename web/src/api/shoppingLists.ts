@@ -475,3 +475,94 @@ export async function clearCheckedShoppingListItems(
     return clearCheckedShoppingListItemsOffline(listId);
   }
 }
+
+async function mergeShoppingListsOffline(
+  targetListId: number,
+  sourceListId: number,
+  deleteSource: boolean,
+): Promise<ShoppingList> {
+  const [cachedTarget, cachedSource] = await Promise.all([
+    getCachedShoppingList(targetListId),
+    getCachedShoppingList(sourceListId),
+  ]);
+  if (!cachedTarget || !cachedSource) {
+    throw new Error(
+      "Cannot merge lists while offline — one of the lists is not cached yet.",
+    );
+  }
+
+  const copiedItems: ShoppingListItem[] = (cachedSource.items ?? []).map(
+    (it) => ({
+      ...it,
+      id: nextOfflineTempId(),
+      shopping_list_id: targetListId,
+    }),
+  );
+
+  const nextItems = [...(cachedTarget.items ?? []), ...copiedItems];
+  const updatedTarget: ShoppingList = {
+    ...cachedTarget,
+    items: nextItems,
+    aisles: cachedTarget.aisles ?? [...GROCERY_AISLES],
+    item_count: nextItems.length,
+    checked_count: nextItems.filter((i) => i.checked).length,
+    updated_at: new Date().toISOString(),
+  };
+
+  await saveCachedShoppingList(updatedTarget);
+  if (deleteSource) {
+    await deleteCachedShoppingList(sourceListId);
+  }
+  await enqueueOutboxOp({
+    kind: "merge_lists",
+    listId: targetListId,
+    sourceListId,
+    deleteSource,
+    tempItems: copiedItems.map((it) => ({ tempId: it.id, name: it.name })),
+    createdAt: new Date().toISOString(),
+  });
+  await refreshPendingCount();
+  return updatedTarget;
+}
+
+export async function mergeShoppingLists(
+  targetListId: number,
+  sourceListId: number,
+  deleteSource = true,
+): Promise<ShoppingList> {
+  if (targetListId === sourceListId) {
+    throw new Error("Cannot merge a shopping list into itself.");
+  }
+  if (targetListId < 0 || sourceListId < 0) {
+    return mergeShoppingListsOffline(targetListId, sourceListId, deleteSource);
+  }
+  try {
+    if (!isOfflineCircuitOpen()) {
+      const flushed = await flushOutbox();
+      if (!flushed) {
+        return mergeShoppingListsOffline(
+          targetListId,
+          sourceListId,
+          deleteSource,
+        );
+      }
+    }
+    const res = await apiFetch(`/api/shopping-lists/${targetListId}/merge`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source_list_id: sourceListId,
+        delete_source: deleteSource,
+      }),
+    });
+    const merged = await parseJsonOrThrow<ShoppingList>(res);
+    await saveCachedShoppingList(merged);
+    if (deleteSource) {
+      await deleteCachedShoppingList(sourceListId);
+    }
+    return merged;
+  } catch (err) {
+    if (!isOfflineError(err)) throw err;
+    return mergeShoppingListsOffline(targetListId, sourceListId, deleteSource);
+  }
+}
