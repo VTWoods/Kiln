@@ -861,7 +861,7 @@ export default function ShoppingListsPage() {
         <div className="grid grid-cols-1 gap-4 md:grid-cols-4 md:gap-6">
           {/* Mobile horizontal scrollable list switcher */}
           <div
-            className="flex min-w-0 gap-2 overflow-x-auto pb-1 md:hidden"
+            className="flex min-w-0 gap-2 overflow-x-auto px-0.5 py-1 md:hidden"
             role="tablist"
             aria-label="Shopping lists"
           >
@@ -875,10 +875,10 @@ export default function ShoppingListsPage() {
                   aria-selected={isSelected}
                   onClick={() => handleSelectList(list.id)}
                   className={[
-                    "inline-flex min-h-[40px] max-w-[14rem] shrink-0 items-center gap-1.5 rounded-full px-3.5 py-2 text-left text-sm transition-colors",
+                    "inline-flex min-h-[40px] max-w-[14rem] shrink-0 items-center gap-1.5 rounded-full border px-3.5 py-2 text-left text-sm transition-colors",
                     isSelected
-                      ? "bg-amber-100 font-semibold text-amber-950 ring-1 ring-amber-300"
-                      : "bg-white text-stone-700 ring-1 ring-stone-200 hover:bg-stone-50",
+                      ? "border-amber-300 bg-amber-100 font-semibold text-amber-950"
+                      : "border-stone-200 bg-white text-stone-700 hover:bg-stone-50",
                   ].join(" ")}
                 >
                   <span className="min-w-0 truncate">{list.name}</span>

@@ -27,7 +27,8 @@ COPY --from=web-builder /src/web/dist /app/web/dist
 
 RUN useradd --create-home --shell /usr/sbin/nologin kiln \
     && mkdir -p /data/images \
-    && chown -R kiln:kiln /app /data
+    && chown -R kiln:kiln /app /data \
+    && chmod -R a+rX /usr/local/lib/python3.12/site-packages /usr/local/bin /usr/local/share/nltk_data /app
 
 USER kiln
 

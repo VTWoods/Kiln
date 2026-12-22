@@ -58,8 +58,9 @@ class ShoppingListsViewTests(TestCase):
         self.assertEqual(items[0]["recipe_title"], "Tacos")
         self.assertEqual(items[0]["recipes"], [{"id": recipe.id, "title": "Tacos"}])
         self.assertEqual(items[0]["aisle"], "Meat & Seafood")
-        self.assertEqual(items[1]["aisle"], "Other")
+        self.assertEqual(items[1]["aisle"], "Household & Paper")
         self.assertIn("Produce", add_res.json()["aisles"])
+        self.assertIn("Crafts & Office", add_res.json()["aisles"])
 
         # Reject invalid aisle PATCH
         bad_aisle = self.client.patch(
@@ -146,3 +147,68 @@ class ShoppingListsViewTests(TestCase):
             self.client.delete(f"/api/shopping-lists/{list_id}").status_code, 204
         )
         self.assertEqual(self.client.get(f"/api/shopping-lists/{list_id}").status_code, 404)
+
+    def test_create_list_with_items_explicit_aisles_and_rename(self) -> None:
+        # Reject invalid explicit aisle on create (and do not leave orphan list behind)
+        bad_create = self.client.post(
+            "/api/shopping-lists",
+            data=json.dumps(
+                {
+                    "name": "Den Meeting Supplies",
+                    "items": [{"name": "stickers", "aisle": "Not Real"}],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_create.status_code, 400)
+        self.assertEqual(self.client.get("/api/shopping-lists").json(), [])
+
+        # Create populated list with auto-categorized + explicitly categorized items
+        create_res = self.client.post(
+            "/api/shopping-lists",
+            data=json.dumps(
+                {
+                    "name": "Den Meeting 1",
+                    "items": [
+                        {"name": "washable markers", "quantity": "2", "unit": "pack"},
+                        {"name": "apple stickers", "quantity": "1", "unit": "sheet", "aisle": "crafts & office"},
+                        {"name": "paracord", "quantity": "1", "unit": "roll"},
+                        {"name": "graham crackers", "quantity": "2", "unit": "box"},
+                    ],
+                }
+            ),
+            content_type="application/json",
+        )
+        self.assertEqual(create_res.status_code, 201)
+        payload = create_res.json()
+        list_id = payload["id"]
+        by_name = {it["name"]: it for it in payload["items"]}
+        self.assertEqual(by_name["washable markers"]["aisle"], "Crafts & Office")
+        self.assertEqual(by_name["apple stickers"]["aisle"], "Crafts & Office")
+        self.assertEqual(by_name["paracord"]["aisle"], "Hardware & Outdoor")
+        self.assertEqual(by_name["graham crackers"]["aisle"], "Snacks & Sweets")
+
+        # Reject invalid explicit aisle on add-items
+        bad_add = self.client.post(
+            f"/api/shopping-lists/{list_id}/items",
+            data=json.dumps({"items": [{"name": "tape", "aisle": "Bogus"}]}),
+            content_type="application/json",
+        )
+        self.assertEqual(bad_add.status_code, 400)
+
+        # Rename shopping list via PATCH
+        rename_bad = self.client.patch(
+            f"/api/shopping-lists/{list_id}",
+            data=json.dumps({"name": "   "}),
+            content_type="application/json",
+        )
+        self.assertEqual(rename_bad.status_code, 400)
+
+        rename_ok = self.client.patch(
+            f"/api/shopping-lists/{list_id}",
+            data=json.dumps({"name": "Den Meeting 1 - Craft Night"}),
+            content_type="application/json",
+        )
+        self.assertEqual(rename_ok.status_code, 200)
+        self.assertEqual(rename_ok.json()["name"], "Den Meeting 1 - Craft Night")
+        self.assertEqual(rename_ok.json()["item_count"], 4)

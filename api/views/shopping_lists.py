@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.db import transaction
 from django.db.models import Count, Q
 from django.http import HttpRequest, HttpResponse, JsonResponse
 from django.utils import timezone
@@ -78,6 +79,61 @@ def _serialize_list(
     return payload
 
 
+def _parse_incoming_items(
+    raw_items: Any,
+    *,
+    require_non_empty: bool = True,
+) -> tuple[list[dict[str, Any]] | None, JsonResponse | None]:
+    if not isinstance(raw_items, list):
+        return None, JsonResponse(
+            {"error": "at least one item with a name is required"}, status=400
+        )
+
+    valid_items: list[dict[str, Any]] = []
+    for raw in raw_items:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        if not name:
+            continue
+        recipe_id: int | None = None
+        raw_rid = raw.get("recipe_id")
+        if raw_rid is not None:
+            try:
+                parsed_rid = int(raw_rid)
+                if parsed_rid > 0:
+                    recipe_id = parsed_rid
+            except (TypeError, ValueError):
+                pass
+
+        aisle_str = str(raw.get("aisle") or "").strip()
+        explicit_aisle = ""
+        if aisle_str:
+            normalized_aisle = normalize_aisle(aisle_str)
+            if normalized_aisle is None:
+                return None, JsonResponse(
+                    {"error": f"invalid aisle: {aisle_str}"}, status=400
+                )
+            explicit_aisle = normalized_aisle
+
+        item_payload: dict[str, Any] = {
+            "name": name,
+            "quantity": str(raw.get("quantity") or "").strip(),
+            "unit": str(raw.get("unit") or "").strip(),
+            "recipe_id": recipe_id,
+        }
+        if explicit_aisle:
+            item_payload["aisle"] = explicit_aisle
+        valid_items.append(item_payload)
+
+    if require_non_empty and not valid_items:
+        return None, JsonResponse(
+            {"error": "at least one item with a name is required"}, status=400
+        )
+
+    return valid_items, None
+
+
 @csrf_exempt
 def shopping_lists_collection_view(request: HttpRequest) -> JsonResponse:
     if request.method == "GET":
@@ -102,7 +158,21 @@ def shopping_lists_collection_view(request: HttpRequest) -> JsonResponse:
                 {"error": "shopping list name is required"}, status=400
             )
 
-        created = ShoppingList.objects.create(name=name)
+        initial_items: list[dict[str, Any]] = []
+        if "items" in data and data["items"] is not None:
+            parsed_items, items_err = _parse_incoming_items(
+                data["items"], require_non_empty=False
+            )
+            if items_err is not None or parsed_items is None:
+                return items_err or JsonResponse({"error": "invalid items"}, status=400)
+            initial_items = parsed_items
+
+        with transaction.atomic():
+            created = ShoppingList.objects.create(name=name)
+            if initial_items:
+                merge_shopping_list_items(created, initial_items)
+                created.refresh_from_db()
+
         return JsonResponse(
             _serialize_list(created, include_items=True), status=201
         )
@@ -121,6 +191,27 @@ def shopping_list_detail_view(request: HttpRequest, list_id: str) -> HttpRespons
             sl = ShoppingList.objects.get(pk=lid)
         except ShoppingList.DoesNotExist:
             return JsonResponse({"error": "shopping list not found"}, status=404)
+        return JsonResponse(_serialize_list(sl, include_items=True), status=200)
+
+    if request.method == "PATCH":
+        data, err_resp = parse_json_body(request)
+        if err_resp is not None or data is None:
+            return err_resp or JsonResponse({"error": "invalid request body"}, status=400)
+
+        name = str(data.get("name") or "").strip()
+        if not name:
+            return JsonResponse(
+                {"error": "shopping list name is required"}, status=400
+            )
+
+        try:
+            sl = ShoppingList.objects.get(pk=lid)
+        except ShoppingList.DoesNotExist:
+            return JsonResponse({"error": "shopping list not found"}, status=404)
+
+        sl.name = name
+        sl.updated_at = timezone.now()
+        sl.save(update_fields=["name", "updated_at"])
         return JsonResponse(_serialize_list(sl, include_items=True), status=200)
 
     if request.method == "DELETE":
@@ -145,39 +236,11 @@ def shopping_list_items_view(request: HttpRequest, list_id: str) -> JsonResponse
     if err_resp is not None or data is None:
         return err_resp or JsonResponse({"error": "invalid request body"}, status=400)
 
-    raw_items = data.get("items")
-    if not isinstance(raw_items, list):
-        return JsonResponse(
-            {"error": "at least one item with a name is required"}, status=400
-        )
-
-    valid_items: list[dict[str, Any]] = []
-    for raw in raw_items:
-        if not isinstance(raw, dict):
-            continue
-        name = str(raw.get("name") or "").strip()
-        if not name:
-            continue
-        recipe_id: int | None = None
-        raw_rid = raw.get("recipe_id")
-        if raw_rid is not None:
-            try:
-                parsed_rid = int(raw_rid)
-                if parsed_rid > 0:
-                    recipe_id = parsed_rid
-            except (TypeError, ValueError):
-                pass
-        valid_items.append(
-            {
-                "name": name,
-                "quantity": str(raw.get("quantity") or "").strip(),
-                "unit": str(raw.get("unit") or "").strip(),
-                "recipe_id": recipe_id,
-            }
-        )
-
-    if not valid_items:
-        return JsonResponse(
+    valid_items, items_err = _parse_incoming_items(
+        data.get("items"), require_non_empty=True
+    )
+    if items_err is not None or valid_items is None:
+        return items_err or JsonResponse(
             {"error": "at least one item with a name is required"}, status=400
         )
 

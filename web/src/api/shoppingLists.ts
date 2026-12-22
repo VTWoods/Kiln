@@ -239,7 +239,7 @@ async function addShoppingListItemsOffline(
         name: it.name.trim(),
         quantity: it.quantity.trim(),
         unit: it.unit.trim(),
-        aisle: "Other",
+        aisle: it.aisle?.trim() || "Other",
         checked: false,
         ...(it.recipe_id
           ? {

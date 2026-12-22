@@ -8,7 +8,12 @@ export const GROCERY_AISLES = [
   "Condiments & Oils",
   "Spices & Seasonings",
   "Pantry & Baking",
+  "Snacks & Sweets",
   "Beverages",
+  "Household & Paper",
+  "Crafts & Office",
+  "Hardware & Outdoor",
+  "Health & Personal",
   "Other",
 ] as const;
 
@@ -45,6 +50,7 @@ export type AddShoppingListItemInput = {
   name: string;
   quantity: string;
   unit: string;
+  aisle?: string;
   recipe_id?: number;
 };
 

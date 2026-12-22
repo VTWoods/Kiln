@@ -38,17 +38,43 @@ class AisleCategorizerTests(SimpleTestCase):
         self.assertEqual(categorize_ingredient("sherry, dry vermouth, or red wine"), "Beverages")
         self.assertEqual(categorize_ingredient("sourdough bread"), "Bakery")
 
-    def test_wordnet_fallback_and_non_food_other(self) -> None:
+    def test_wordnet_fallback_and_non_food_categories(self) -> None:
         # Uncommon foods not in curated lexicon fall back to WordNet hypernyms
         self.assertEqual(categorize_ingredient("salsify"), "Produce")
         self.assertEqual(categorize_ingredient("monkfish"), "Meat & Seafood")
-        # Non-food household items fall back to Other
-        self.assertEqual(categorize_ingredient("paper towels"), "Other")
-        self.assertEqual(categorize_ingredient("aluminum foil"), "Other")
+        # Expanded non-grocery & snack categories
+        self.assertEqual(categorize_ingredient("graham crackers"), "Snacks & Sweets")
+        self.assertEqual(categorize_ingredient("marshmallows"), "Snacks & Sweets")
+        self.assertEqual(categorize_ingredient("granola bars"), "Snacks & Sweets")
+        self.assertEqual(categorize_ingredient("chocolate chips"), "Pantry & Baking")
+        self.assertEqual(categorize_ingredient("chocolate bars"), "Snacks & Sweets")
+        self.assertEqual(categorize_ingredient("paper towels"), "Household & Paper")
+        self.assertEqual(categorize_ingredient("aluminum foil"), "Household & Paper")
+        self.assertEqual(categorize_ingredient("paper plates"), "Household & Paper")
+        self.assertEqual(categorize_ingredient("washable markers"), "Crafts & Office")
+        self.assertEqual(categorize_ingredient("orange construction paper"), "Crafts & Office")
+        self.assertEqual(categorize_ingredient("masking tape"), "Crafts & Office")
+        self.assertEqual(categorize_ingredient("glue sticks"), "Crafts & Office")
+        self.assertEqual(categorize_ingredient("duct tape"), "Hardware & Outdoor")
+        self.assertEqual(categorize_ingredient("paracord"), "Hardware & Outdoor")
+        self.assertEqual(categorize_ingredient("AA batteries"), "Hardware & Outdoor")
+        self.assertEqual(categorize_ingredient("water bottle"), "Hardware & Outdoor")
+        self.assertEqual(categorize_ingredient("first aid kit"), "Health & Personal")
+        self.assertEqual(categorize_ingredient("hand sanitizer"), "Health & Personal")
+        self.assertEqual(categorize_ingredient("sunscreen"), "Health & Personal")
+        # Unknown non-food items still fall back to Other
+        self.assertEqual(categorize_ingredient("gift card"), "Other")
 
     def test_normalize_aisle_validates_and_canonicalizes(self) -> None:
         self.assertEqual(normalize_aisle("produce"), "Produce")
         self.assertEqual(normalize_aisle("  Meat & Seafood  "), "Meat & Seafood")
+        self.assertEqual(normalize_aisle("crafts & office"), "Crafts & Office")
+        self.assertEqual(normalize_aisle("hardware & outdoor"), "Hardware & Outdoor")
         self.assertIsNone(normalize_aisle("Not A Real Aisle"))
         self.assertIn("Produce", AISLES)
+        self.assertIn("Crafts & Office", AISLES)
+        self.assertIn("Household & Paper", AISLES)
+        self.assertIn("Hardware & Outdoor", AISLES)
+        self.assertIn("Health & Personal", AISLES)
+        self.assertIn("Snacks & Sweets", AISLES)
         self.assertIn("Other", AISLES)
