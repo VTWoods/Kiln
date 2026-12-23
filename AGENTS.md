@@ -13,7 +13,8 @@ Kiln runs exclusively on a **home local network** (not exposed to the public int
 
 ## 1. Tech Stack
 
-- **Backend:** Python 3.12 + Django 5.2 + SQLite (`./data/kiln.db`), served via Gunicorn (`--workers 2 --threads 4 --timeout 120`) in production.
+- **Backend:** Python 3.12 + Django 5.2 + SQLite (`./data/kiln.db`), served via Gunicorn + Uvicorn ASGI workers (`kiln_project.asgi:application --worker-class uvicorn.workers.UvicornWorker --workers 2 --timeout 120`) in production.
+  - Embedded MCP server: `mcp` (`>=2.0.0,<3.0.0`, stateless StreamableHTTP at `/mcp`) + `PyJWT[crypto]` (optional Cloudflare Access JWT verification via `MCP_CF_ACCESS_TEAM_DOMAIN` / `MCP_CF_ACCESS_AUD` and host allowlisting via `MCP_ALLOWED_HOSTS`)
   - Recipe scraping: `recipe-scrapers`
   - Photo-to-recipe extraction: `google-genai` (`>=3.2.0`, Interactions API: `gemini-4-hydrogen` default with `gemini-3.5-flash-lite` fallback)
   - Ingredient parsing & units: `ingredient-parser-nlp` (NLTK), `pint`, `inflect`

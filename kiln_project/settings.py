@@ -63,6 +63,7 @@ TEMPLATES = [
 ]
 
 WSGI_APPLICATION = "kiln_project.wsgi.application"
+ASGI_APPLICATION = "kiln_project.asgi.application"
 
 # Database configuration — defaults to ./data/kiln.db (compatible with existing DB)
 DB_PATH = Path(os.environ.get("DB_PATH", str(BASE_DIR / "data" / "kiln.db")))
@@ -95,6 +96,22 @@ GEMINI_FALLBACK_MODEL = (
     os.environ.get("GEMINI_FALLBACK_MODEL", "gemini-3.5-flash-lite").strip()
     or "gemini-3.5-flash-lite"
 )
+
+# MCP (Model Context Protocol) StreamableHTTP endpoint config (/mcp)
+_raw_mcp_hosts = os.environ.get("MCP_ALLOWED_HOSTS", "")
+MCP_ALLOWED_HOSTS = [
+    host.strip()
+    for host in _raw_mcp_hosts.split(",")
+    if host.strip()
+]
+MCP_CF_ACCESS_TEAM_DOMAIN = (
+    os.environ.get("MCP_CF_ACCESS_TEAM_DOMAIN", "")
+    .strip()
+    .removeprefix("https://")
+    .removeprefix("http://")
+    .rstrip("/")
+)
+MCP_CF_ACCESS_AUD = os.environ.get("MCP_CF_ACCESS_AUD", "").strip()
 
 _raw_csrf_origins = os.environ.get("CSRF_TRUSTED_ORIGINS", "")
 CSRF_TRUSTED_ORIGINS = [

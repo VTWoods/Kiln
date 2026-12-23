@@ -7,3 +7,6 @@ pychromecast>=14.0.0
 curl_cffi>=0.17.0
 beautifulsoup4>=4.12.0
 google-genai>=3.2.0
+mcp>=2.0.0,<3.0.0
+uvicorn[standard]>=0.34.0
+PyJWT[crypto]>=2.10.0

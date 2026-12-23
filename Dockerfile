@@ -43,4 +43,4 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 EXPOSE 8080
 VOLUME ["/data"]
 
-ENTRYPOINT ["sh", "-c", "python3 manage.py migrate --fake-initial && exec gunicorn kiln_project.wsgi:application --bind ${HOST}:${PORT} --workers 2 --threads 4 --timeout 120"]
+ENTRYPOINT ["sh", "-c", "python3 manage.py migrate --fake-initial && exec gunicorn kiln_project.asgi:application --worker-class uvicorn.workers.UvicornWorker --bind ${HOST}:${PORT} --workers 2 --timeout 120"]

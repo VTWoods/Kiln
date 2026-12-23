@@ -27,10 +27,10 @@ build-web:
 build: build-web
 
 run: build-web migrate
-	.venv/bin/gunicorn kiln_project.wsgi:application --bind $(HOST):$(PORT) --workers 2 --threads 4 --timeout 120
+	.venv/bin/gunicorn kiln_project.asgi:application --worker-class uvicorn.workers.UvicornWorker --bind $(HOST):$(PORT) --workers 2 --timeout 120
 
 dev-api: migrate
-	DJANGO_DEBUG=true $(PYTHON) manage.py runserver $(HOST):$(API_PORT)
+	DJANGO_DEBUG=true .venv/bin/uvicorn kiln_project.asgi:application --host $(HOST) --port $(API_PORT) --reload
 
 dev-web:
 	API_PORT=$(API_PORT) WEB_PORT=$(WEB_PORT) npm --prefix web run dev
@@ -42,7 +42,7 @@ dev-caddy:
 dev: migrate
 	@set -e; \
 	trap 'kill 0' EXIT INT TERM; \
-	DJANGO_DEBUG=true $(PYTHON) manage.py runserver $(HOST):$(API_PORT) & \
+	DJANGO_DEBUG=true .venv/bin/uvicorn kiln_project.asgi:application --host $(HOST) --port $(API_PORT) --reload & \
 	API_PORT=$(API_PORT) WEB_PORT=$(WEB_PORT) VITE_HMR_CLIENT_PORT=$(HMR_CLIENT_PORT) npm --prefix web run dev & \
 	wait
 
