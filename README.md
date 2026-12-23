@@ -113,3 +113,10 @@ docker compose -f examples/docker-compose.yml up -d --build
 ```bash
 make test
 ```
+
+## License
+
+Copyright (C) 2026 Mike Woods
+
+Kiln is licensed under the **GNU Affero General Public License v3.0 (`AGPL-3.0-only`)**. See [LICENSE](LICENSE) for the full text.
+
